@@ -114,6 +114,10 @@ export type DeleteSourceChannel200 = {
   ok: boolean;
 };
 
+export type ResetBatchPrefixes200 = {
+  deleted: number;
+};
+
 export type ListActivityParams = {
 limit?: number;
 };

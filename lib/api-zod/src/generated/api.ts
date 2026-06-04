@@ -242,6 +242,18 @@ export const SendBatchResponse = zod.object({
 
 
 /**
+ * @summary Delete used 8-digit prefixes for a batch so they can be retried
+ */
+export const ResetBatchPrefixesParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const ResetBatchPrefixesResponse = zod.object({
+  "deleted": zod.number()
+})
+
+
+/**
  * @summary Download batch as text file
  */
 export const DownloadBatchParams = zod.object({

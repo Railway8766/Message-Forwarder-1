@@ -34,6 +34,7 @@ import type {
   PipelineConfig,
   PipelineConfigInput,
   PipelineStatus,
+  ResetBatchPrefixes200,
   SourceChannel,
   SourceChannelInput
 } from './api.schemas';
@@ -1285,6 +1286,76 @@ export const useSendBatch = <TError = ErrorType<ErrorResponse>,
         TContext
       > => {
       return useMutation(getSendBatchMutationOptions(options));
+    }
+
+export const getResetBatchPrefixesUrl = (id: number,) => {
+
+
+
+
+  return `/api/batches/${id}/reset-prefixes`
+}
+
+/**
+ * @summary Delete used 8-digit prefixes for a batch so they can be retried
+ */
+export const resetBatchPrefixes = async (id: number, options?: RequestInit): Promise<ResetBatchPrefixes200> => {
+
+  return customFetch<ResetBatchPrefixes200>(getResetBatchPrefixesUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getResetBatchPrefixesMutationOptions = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resetBatchPrefixes>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof resetBatchPrefixes>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['resetBatchPrefixes'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof resetBatchPrefixes>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  resetBatchPrefixes(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ResetBatchPrefixesMutationResult = NonNullable<Awaited<ReturnType<typeof resetBatchPrefixes>>>
+
+    export type ResetBatchPrefixesMutationError = ErrorType<ErrorResponse>
+
+    /**
+ * @summary Delete used 8-digit prefixes for a batch so they can be retried
+ */
+export const useResetBatchPrefixes = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resetBatchPrefixes>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof resetBatchPrefixes>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getResetBatchPrefixesMutationOptions(options));
     }
 
 export const getDownloadBatchUrl = (id: number,) => {

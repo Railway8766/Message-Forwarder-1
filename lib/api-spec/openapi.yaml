@@ -345,6 +345,35 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /batches/{id}/reset-prefixes:
+    post:
+      operationId: resetBatchPrefixes
+      tags: [batches]
+      summary: Delete used 8-digit prefixes for a batch so they can be retried
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Number of prefixes deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    type: integer
+        "404":
+          description: Batch not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /batches/{id}/download:
     get:
       operationId: downloadBatch

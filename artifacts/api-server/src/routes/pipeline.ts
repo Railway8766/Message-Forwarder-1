@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
 import {
   pipelineConfigsTable,
@@ -7,6 +7,7 @@ import {
   batchLinesTable,
   activityLogTable,
   sourceChannelsTable,
+  usedPrefixesTable,
 } from "@workspace/db";
 import {
   startPipeline,
@@ -258,6 +259,45 @@ router.post("/batches/:id/send", async (req, res): Promise<void> => {
     req.log.error({ err }, "Failed to manually send batch");
     res.status(400).json({ error: String(err) });
   }
+});
+
+router.post("/batches/:id/reset-prefixes", async (req, res): Promise<void> => {
+  const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const id = parseInt(rawId, 10);
+
+  if (isNaN(id)) {
+    res.status(400).json({ error: "Invalid batch id" });
+    return;
+  }
+
+  const [batch] = await db.select().from(batchesTable).where(eq(batchesTable.id, id));
+  if (!batch) {
+    res.status(404).json({ error: "Batch not found" });
+    return;
+  }
+
+  const lines = await db
+    .select()
+    .from(batchLinesTable)
+    .where(eq(batchLinesTable.batchId, id));
+
+  // Extract the 8-digit prefix from the start of each line
+  const prefixes = [
+    ...new Set(
+      lines
+        .map((l) => l.content.match(/^(\d{8})/)?.[1])
+        .filter((p): p is string => !!p),
+    ),
+  ];
+
+  if (prefixes.length === 0) {
+    res.json({ deleted: 0 });
+    return;
+  }
+
+  await db.delete(usedPrefixesTable).where(inArray(usedPrefixesTable.prefix, prefixes));
+
+  res.json({ deleted: prefixes.length });
 });
 
 router.get("/batches/:id/download", async (req, res): Promise<void> => {

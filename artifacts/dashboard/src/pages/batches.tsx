@@ -1,16 +1,17 @@
-import { useListBatches, useSendBatch } from "@workspace/api-client-react";
+import { useListBatches, useSendBatch, useResetBatchPrefixes } from "@workspace/api-client-react";
 import { format } from "date-fns";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Download, Database, Clock, Send } from "lucide-react";
+import { Download, Database, Clock, Send, RotateCcw } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/hooks/use-toast";
 
 export default function Batches() {
   const { data: batches, isLoading, refetch } = useListBatches();
   const sendBatch = useSendBatch();
+  const resetPrefixes = useResetBatchPrefixes();
 
   const handleSend = (batchId: number) => {
     sendBatch.mutate({ id: batchId }, {
@@ -24,19 +25,25 @@ export default function Batches() {
     });
   };
 
+  const handleResetPrefixes = (batchId: number) => {
+    resetPrefixes.mutate({ id: batchId }, {
+      onSuccess: (data) => {
+        toast({
+          title: "Prefixes reset",
+          description: `Removed ${data.deleted} 8-digit prefix${data.deleted !== 1 ? "es" : ""} from DB — they can be re-generated.`,
+        });
+      },
+      onError: (err: any) => {
+        toast({ title: "Reset failed", description: err.message, variant: "destructive" });
+      },
+    });
+  };
+
   const handleDownload = async (batchId: number) => {
     try {
       toast({ title: "Downloading batch", description: `Fetching batch ${batchId}...` });
-      // In a real app we might use useDownloadBatch query, 
-      // but typically downloads are easiest triggered via a direct fetch if returning a file
-      const response = await fetch(`/api/batches/${batchId}/download`, {
-        method: "GET"
-      });
-      
-      if (!response.ok) {
-        throw new Error("Failed to download");
-      }
-      
+      const response = await fetch(`/api/batches/${batchId}/download`, { method: "GET" });
+      if (!response.ok) throw new Error("Failed to download");
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -82,7 +89,7 @@ export default function Batches() {
                   </TableCell>
                 </TableRow>
               )}
-              
+
               {!isLoading && batches?.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={6} className="h-32 text-center text-muted-foreground uppercase text-sm">
@@ -123,6 +130,17 @@ export default function Batches() {
                           <Send className="w-4 h-4 mr-2" /> Send
                         </Button>
                       )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleResetPrefixes(batch.id)}
+                        disabled={resetPrefixes.isPending}
+                        className="uppercase text-xs text-yellow-400 hover:text-yellow-300"
+                        title="Remove 8-digit prefixes for this batch from DB so they can be re-generated"
+                        data-testid={`button-reset-prefixes-${batch.id}`}
+                      >
+                        <RotateCcw className="w-4 h-4 mr-2" /> Reset DB
+                      </Button>
                       <Button
                         variant="ghost"
                         size="sm"
