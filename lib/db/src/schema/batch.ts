@@ -15,6 +15,7 @@ export const batchLinesTable = pgTable("batch_lines", {
   id: serial("id").primaryKey(),
   batchId: integer("batch_id").notNull(),
   content: text("content").notNull(),
+  sortOrder: integer("sort_order"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

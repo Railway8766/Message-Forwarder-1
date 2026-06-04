@@ -463,7 +463,7 @@ async function shuffleBatchLinesRaw(batchId: number): Promise<void> {
     await tx.delete(batchLinesTable).where(eq(batchLinesTable.batchId, batchId));
     await tx
       .insert(batchLinesTable)
-      .values(shuffled.map((content) => ({ batchId, content })));
+      .values(shuffled.map((content, i) => ({ batchId, content, sortOrder: i })));
   });
 }
 
@@ -484,7 +484,7 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
       .select()
       .from(batchLinesTable)
       .where(eq(batchLinesTable.batchId, batchId))
-      .orderBy(batchLinesTable.id);
+      .orderBy(batchLinesTable.sortOrder);
 
     const { apiId, apiHash } = getApiCredentials();
     const plainSession = decryptSession(session.sessionString);
