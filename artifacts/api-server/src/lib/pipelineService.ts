@@ -1,6 +1,7 @@
 import { TelegramClient } from "telegram";
 import { StringSession } from "telegram/sessions/index.js";
 import { NewMessage, NewMessageEvent } from "telegram/events/index.js";
+import { CustomFile } from "telegram/client/uploads.js";
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from "crypto";
 import { db } from "@workspace/db";
 import {
@@ -447,14 +448,8 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
 
     try {
       await client.sendFile(config.destinationBot, {
-        file: buffer,
-        attributes: [
-          {
-            CONSTRUCTOR_ID: 0x15590068,
-            className: "DocumentAttributeFilename",
-            fileName,
-          } as any,
-        ],
+        file: new CustomFile(fileName, buffer.length, "", buffer),
+        forceDocument: true,
       });
 
       await db
@@ -520,6 +515,8 @@ async function processExtractedString(
       // ignore — we'll accept any recent message if we can't snapshot
     }
 
+    // 12-second rate-limit guard before each /gen — avoids Telegram ID throttling
+    await sleep(12_000);
     await client.sendMessage(genBot, { message: command });
 
     // Give the bot time to send its initial message (the "Processing…" burst)
