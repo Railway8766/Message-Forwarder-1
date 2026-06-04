@@ -210,18 +210,6 @@ async function drainQueue(): Promise<void> {
       );
     }
 
-    // Always navigate bot menu after the session's files are sent (5 s delay
-    // so the receiver bot has time to register the file before /start fires).
-    const destBot = config?.destinationBot;
-    if (destBot) {
-      void (async () => {
-        await sleep(5000);
-        await navigateBotMenu(destBot).catch((err) =>
-          logger.error({ err }, "Post-session menu navigation failed (non-fatal)"),
-        );
-      })();
-    }
-
     // Compute session duration: coupons to check / speed + cooldown
     const totalCoupons = toSend.length * batchSize;
     const checkSec = Math.ceil(totalCoupons / couponsPerSec);
@@ -589,18 +577,6 @@ export async function manualSendBatch(batchId: number): Promise<void> {
   });
 
   await sendBatchToDestination(batchId);
-
-  // Nav for manual sends: 5 s after file delivery
-  const [cfg] = await db.select().from(pipelineConfigsTable).limit(1);
-  const destBot = cfg?.destinationBot;
-  if (destBot) {
-    void (async () => {
-      await sleep(5000);
-      await navigateBotMenu(destBot).catch((err) =>
-        logger.error({ err }, "Post-manual-send menu navigation failed (non-fatal)"),
-      );
-    })();
-  }
 }
 
 async function shuffleBatchLinesRaw(batchId: number): Promise<void> {
@@ -667,8 +643,14 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
         .where(eq(batchesTable.id, batchId));
       await logActivity("send", `Batch #${batchId} sent to ${config.destinationBot}`);
 
-      // Nav is handled by drainQueue (for queued sends) and manualSendBatch
-      // (for manual sends). Do not trigger it here to avoid double-navigation.
+      // After every file sent, wait 5 s then navigate the bot menu.
+      const destBotNav = config.destinationBot;
+      void (async () => {
+        await sleep(5000);
+        await navigateBotMenu(destBotNav).catch((err) =>
+          logger.error({ err }, "Post-send menu navigation failed (non-fatal)"),
+        );
+      })();
     } finally {
       try {
         await client.disconnect();
