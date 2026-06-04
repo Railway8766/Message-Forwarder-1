@@ -522,8 +522,8 @@ async function processExtractedString(
       // ignore — we'll accept any recent message if we can't snapshot
     }
 
-    // 12-second rate-limit guard before each /gen — avoids Telegram ID throttling
-    await sleep(12_000);
+    // 8-second rate-limit guard before each /gen — avoids Telegram ID throttling
+    await sleep(8_000);
     await client.sendMessage(genBot, { message: command });
 
     // Give the bot time to send its initial message (the "Processing…" burst)
