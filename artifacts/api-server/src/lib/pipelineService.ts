@@ -583,7 +583,7 @@ async function dispatchGenCommand(
   lineFilter: string,
   client: TelegramClient,
 ): Promise<boolean> {
-  const command = `/gen ${commandArg}`;
+  const command = `/gen ${commandArg} 25`;
 
   try {
     // Snapshot latest bot message ID so we ignore pre-existing messages
@@ -611,11 +611,32 @@ async function dispatchGenCommand(
           const msgId = Number((msg as any)?.id ?? 0);
           if (msgId <= lastBotMsgId) continue;
 
-          const text: string = (msg as any)?.text ?? (msg as any)?.message ?? "";
-          const matchedLines = text
+          // Try message text first
+          let rawText: string = (msg as any)?.text ?? (msg as any)?.message ?? "";
+
+          // Also try downloading an attached file (new bot sends a .txt document
+          // with 25 lines; keep text extraction as fallback for older responses)
+          if ((msg as any)?.media) {
+            try {
+              const fileData = await client.downloadMedia(msg as any, {} as any);
+              const fileText =
+                fileData instanceof Buffer
+                  ? fileData.toString("utf-8")
+                  : typeof fileData === "string"
+                    ? fileData
+                    : "";
+              if (fileText) {
+                rawText = rawText ? `${rawText}\n${fileText}` : fileText;
+              }
+            } catch (dlErr) {
+              logger.warn({ dlErr }, "Could not download gen bot response file");
+            }
+          }
+
+          const matchedLines = rawText
             .split("\n")
-            .map(cleanLine)                                         // clean first (strips spaces/dashes)
-            .filter((line) => matchesLineFilter(line, lineFilter))  // then apply 9-digit floor
+            .map(cleanLine)
+            .filter((line) => matchesLineFilter(line, lineFilter))
             .filter((line) => line.length > 0);
 
           if (matchedLines.length > 0) {

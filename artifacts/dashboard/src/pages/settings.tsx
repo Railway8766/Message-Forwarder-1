@@ -61,7 +61,7 @@ export default function Settings() {
     defaultValues: {
       generatorBot: "@Zenithv1Bot",
       destinationBot: "",
-      batchSize: 400,
+      batchSize: 500,
       lineFilter: "\\d{9,}",
     },
   });
