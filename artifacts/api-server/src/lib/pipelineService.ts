@@ -157,7 +157,6 @@ const pendingAuthSessions = new Map<string, PendingAuth>();
 
 let monitorClient: TelegramClient | null = null;
 let pipelineRunning = false;
-let filesSentSinceNav = 0;
 const FILES_PER_NAV = 2;
 let currentBatchId: number | null = null;
 let lineCount = 0;
@@ -209,6 +208,18 @@ async function drainQueue(): Promise<void> {
       await sendBatchToDestination(batchId).catch((err) =>
         logger.error({ err, batchId }, "Queue batch send failed"),
       );
+    }
+
+    // Always navigate bot menu after the session's files are sent (5 s delay
+    // so the receiver bot has time to register the file before /start fires).
+    const destBot = config?.destinationBot;
+    if (destBot) {
+      void (async () => {
+        await sleep(5000);
+        await navigateBotMenu(destBot).catch((err) =>
+          logger.error({ err }, "Post-session menu navigation failed (non-fatal)"),
+        );
+      })();
     }
 
     // Compute session duration: coupons to check / speed + cooldown
@@ -578,6 +589,18 @@ export async function manualSendBatch(batchId: number): Promise<void> {
   });
 
   await sendBatchToDestination(batchId);
+
+  // Nav for manual sends: 5 s after file delivery
+  const [cfg] = await db.select().from(pipelineConfigsTable).limit(1);
+  const destBot = cfg?.destinationBot;
+  if (destBot) {
+    void (async () => {
+      await sleep(5000);
+      await navigateBotMenu(destBot).catch((err) =>
+        logger.error({ err }, "Post-manual-send menu navigation failed (non-fatal)"),
+      );
+    })();
+  }
 }
 
 async function shuffleBatchLinesRaw(batchId: number): Promise<void> {
@@ -644,18 +667,8 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
         .where(eq(batchesTable.id, batchId));
       await logActivity("send", `Batch #${batchId} sent to ${config.destinationBot}`);
 
-      // After every N files sent, wait 5 s then navigate the bot menu
-      filesSentSinceNav++;
-      if (filesSentSinceNav >= (config.filesPerNav ?? FILES_PER_NAV)) {
-        filesSentSinceNav = 0;
-        const destBot = config.destinationBot;
-        void (async () => {
-          await sleep(5000); // give the receiver bot time to process the file
-          await navigateBotMenu(destBot).catch((err) =>
-            logger.error({ err }, "Post-send menu navigation failed (non-fatal)"),
-          );
-        })();
-      }
+      // Nav is handled by drainQueue (for queued sends) and manualSendBatch
+      // (for manual sends). Do not trigger it here to avoid double-navigation.
     } finally {
       try {
         await client.disconnect();
