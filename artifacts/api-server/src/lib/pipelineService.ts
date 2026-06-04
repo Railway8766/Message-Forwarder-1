@@ -60,13 +60,17 @@ function matchesLineFilter(line: string, pattern: string): boolean {
   }
 }
 
-// Strip leading non-digit characters (backtick, space, punctuation…)
-// and trailing non-digit, non-sign characters so the stored line is clean.
-// Trailing + and - are preserved (they are part of the number data).
+// Normalise a gen-bot response line into a clean digit string.
+//   1. Strip everything before the first digit  (leading backtick, +, space…)
+//   2. Strip internal whitespace / common phone separators (spaces, dashes,
+//      dots, parentheses) so "52 751 500 632" → "52751500632"
+//   3. Strip trailing chars that are not a digit, + or - (preserved as they
+//      are part of the number data in some formats)
 function cleanLine(line: string): string {
   return line
-    .replace(/^[^\d]+/, "")      // remove everything before the first digit
-    .replace(/[^\d+\-]+$/, "");  // remove trailing non-digit/non-sign chars
+    .replace(/^[^\d]+/, "")           // 1. strip leading non-digits
+    .replace(/[\s\-\.,()\[\]]+/g, "") // 2. strip internal separators
+    .replace(/[^\d+\-]+$/, "");       // 3. strip trailing non-digit/non-sign
 }
 
 function fisherYates<T>(arr: T[]): T[] {
@@ -614,8 +618,8 @@ async function dispatchGenCommand(
           const text: string = (msg as any)?.text ?? (msg as any)?.message ?? "";
           const matchedLines = text
             .split("\n")
-            .filter((line) => matchesLineFilter(line, lineFilter))
-            .map(cleanLine)
+            .map(cleanLine)                                         // clean first (strips spaces/dashes)
+            .filter((line) => matchesLineFilter(line, lineFilter))  // then apply 9-digit floor
             .filter((line) => line.length > 0);
 
           if (matchedLines.length > 0) {
