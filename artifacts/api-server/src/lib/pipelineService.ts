@@ -13,7 +13,7 @@ import {
   sourceChannelsTable,
   processedMessagesTable,
 } from "@workspace/db";
-import { eq, desc, and } from "drizzle-orm";
+import { eq, desc, and, inArray } from "drizzle-orm";
 import { logger } from "./logger.js";
 
 // ── Utilities ─────────────────────────────────────────────────────────────────
@@ -494,39 +494,70 @@ async function processExtractedString(
   pendingStrings++;
 
   try {
+    // Snapshot the latest message ID in the gen bot conversation BEFORE sending
+    // our command. After sending, we only look at messages with ID > this value
+    // so we don't accidentally capture responses to older commands.
+    // This also naturally handles bots that EDIT their initial "Processing…"
+    // message: the edited message has the same ID as the original but its
+    // content has changed — getMessages() always returns the current text.
+    let lastBotMsgId = 0;
+    try {
+      const preMsgs = await client.getMessages(genBot, { limit: 1 });
+      lastBotMsgId = Number((preMsgs[0] as any)?.id ?? 0);
+    } catch {
+      // ignore — we'll accept any recent message if we can't snapshot
+    }
+
     await client.sendMessage(genBot, { message: command });
 
-    await new Promise<void>((resolve) => {
-      const handler = async (event: NewMessageEvent) => {
-        const msg = event.message;
-        const sender = await msg.getSender();
-        const senderUsername = (sender as { username?: string }).username ?? "";
+    // Give the bot time to send its initial message (the "Processing…" burst)
+    await sleep(2500);
 
-        if (senderUsername.toLowerCase() !== genBot.replace("@", "").toLowerCase())
-          return;
+    let captured = false;
+    const deadline = Date.now() + 30_000;
 
-        const text = msg.text ?? "";
-        const matchedLines = text
-          .split("\n")
-          .filter((line) => matchesLineFilter(line, lineFilter));
+    while (!captured && Date.now() < deadline && pipelineRunning) {
+      try {
+        // Fetch the last few messages from the gen bot.
+        // Works for both patterns:
+        //   (a) bot sends a new message with results
+        //   (b) bot sends "Processing…" then EDITS that message with results
+        // In case (b) the edited content is already reflected in getMessages().
+        const msgs = await client.getMessages(genBot, { limit: 5 });
 
-        if (matchedLines.length > 0) {
-          client.removeEventHandler(handler, new NewMessage({ fromUsers: [genBot] }));
-          pendingStrings = Math.max(0, pendingStrings - 1);
-          await appendLines(matchedLines);
-          resolve();
+        for (const msg of msgs) {
+          const msgId = Number((msg as any)?.id ?? 0);
+          if (msgId <= lastBotMsgId) continue; // belongs to a previous command
+
+          const text: string = (msg as any)?.text ?? (msg as any)?.message ?? "";
+          const matchedLines = text
+            .split("\n")
+            .filter((line) => matchesLineFilter(line, lineFilter));
+
+          if (matchedLines.length > 0) {
+            pendingStrings = Math.max(0, pendingStrings - 1);
+            await appendLines(matchedLines);
+            captured = true;
+            break;
+          }
         }
-      };
+      } catch (pollErr) {
+        logger.warn({ pollErr, command }, "Error polling gen bot for response");
+      }
 
-      client.addEventHandler(handler, new NewMessage({ fromUsers: [genBot] }));
+      if (!captured) await sleep(1500);
+    }
 
-      setTimeout(() => {
-        client.removeEventHandler(handler, new NewMessage({ fromUsers: [genBot] }));
-        pendingStrings = Math.max(0, pendingStrings - 1);
-        logger.warn({ command }, "Timeout waiting for gen bot response");
-        resolve();
-      }, 30000);
-    });
+    if (!captured) {
+      pendingStrings = Math.max(0, pendingStrings - 1);
+      // Roll back the prefix reservation so it can be retried later
+      await db
+        .delete(usedPrefixesTable)
+        .where(eq(usedPrefixesTable.prefix, prefix))
+        .catch(() => {});
+      await logActivity("error", `Gen bot did not respond to ${command} within 30 s`);
+      logger.warn({ command }, "Timeout waiting for gen bot response");
+    }
   } catch (err) {
     pendingStrings = Math.max(0, pendingStrings - 1);
     await db
@@ -660,6 +691,61 @@ async function runHistoricalScanner(client: TelegramClient): Promise<void> {
   logger.info("Historical message scanner stopped");
 }
 
+// ── Junk batch cleanup ────────────────────────────────────────────────────────
+//
+// Before the pipeline starts, scan every in_progress batch and remove any
+// lines that do not contain a 9+ digit number. This cleans up "Processing
+// Your Request…" noise that may have been captured before the polling fix.
+// Batches that end up with 0 lines are cancelled.
+
+async function cleanJunkBatchLines(): Promise<void> {
+  try {
+    const inProgressBatches = await db
+      .select()
+      .from(batchesTable)
+      .where(eq(batchesTable.status, "in_progress"));
+
+    for (const batch of inProgressBatches) {
+      const lines = await db
+        .select()
+        .from(batchLinesTable)
+        .where(eq(batchLinesTable.batchId, batch.id));
+
+      const junkIds = lines
+        .filter((l) => !/\d{9,}/.test(l.content))
+        .map((l) => l.id);
+
+      if (junkIds.length === 0) continue;
+
+      await db.delete(batchLinesTable).where(inArray(batchLinesTable.id, junkIds));
+
+      const remaining = lines.length - junkIds.length;
+
+      if (remaining === 0) {
+        await db
+          .update(batchesTable)
+          .set({ status: "cancelled", lineCount: 0 })
+          .where(eq(batchesTable.id, batch.id));
+        await logActivity(
+          "clean",
+          `Batch #${batch.id} had only junk lines — cancelled (removed ${junkIds.length} lines)`,
+        );
+      } else {
+        await db
+          .update(batchesTable)
+          .set({ lineCount: remaining })
+          .where(eq(batchesTable.id, batch.id));
+        await logActivity(
+          "clean",
+          `Cleaned ${junkIds.length} junk lines from batch #${batch.id} (${remaining} good lines remain)`,
+        );
+      }
+    }
+  } catch (err) {
+    logger.warn({ err }, "Failed to clean junk batch lines (non-fatal)");
+  }
+}
+
 // ── Pipeline control ──────────────────────────────────────────────────────────
 
 export async function startPipeline(): Promise<void> {
@@ -687,6 +773,26 @@ export async function startPipeline(): Promise<void> {
 
   batchTarget = config.batchSize;
   channelScanCursors.clear(); // fresh scan from newest on each pipeline start
+
+  // Remove any junk lines (non-number content) from in_progress batches
+  // before connecting, so the batch counter starts from a clean state.
+  await cleanJunkBatchLines();
+
+  // Re-sync lineCount from DB in case an in_progress batch survived a restart
+  const [existingBatch] = await db
+    .select()
+    .from(batchesTable)
+    .where(eq(batchesTable.status, "in_progress"))
+    .orderBy(desc(batchesTable.id))
+    .limit(1);
+
+  if (existingBatch) {
+    currentBatchId = existingBatch.id;
+    lineCount = existingBatch.lineCount;
+  } else {
+    currentBatchId = null;
+    lineCount = 0;
+  }
 
   const { apiId, apiHash } = getApiCredentials();
   const plainSession = decryptSession(session.sessionString);
