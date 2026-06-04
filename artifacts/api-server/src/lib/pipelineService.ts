@@ -46,20 +46,27 @@ function decryptSession(stored: string): string {
 }
 
 function matchesLineFilter(line: string, pattern: string): boolean {
-  // Fall back to 9+ digit default if pattern is empty/null/undefined
+  // Hard floor: a line must contain at least 9 consecutive digits no matter
+  // what the user has configured — this is non-negotiable and prevents junk
+  // lines (words, short numbers, decimals) from ever entering the batch.
+  if (!/\d{9,}/.test(line)) return false;
+
+  // Apply the configured pattern as an additional (stricter) filter.
   const pat = pattern?.trim() || "\\d{9,}";
   try {
     return new RegExp(pat).test(line);
   } catch {
-    return /\d{9,}/.test(line);
+    return true; // already passed the hard floor above
   }
 }
 
-// Strip any leading characters before the first digit on a line.
-// Handles bot responses that prefix numbers with ` or other symbols.
-// Also trims trailing whitespace but preserves trailing signs (e.g. +/-).
+// Strip leading non-digit characters (backtick, space, punctuation…)
+// and trailing non-digit, non-sign characters so the stored line is clean.
+// Trailing + and - are preserved (they are part of the number data).
 function cleanLine(line: string): string {
-  return line.replace(/^[^\d]+/, "").trimEnd();
+  return line
+    .replace(/^[^\d]+/, "")      // remove everything before the first digit
+    .replace(/[^\d+\-]+$/, "");  // remove trailing non-digit/non-sign chars
 }
 
 function shuffle<T>(arr: T[]): T[] {
