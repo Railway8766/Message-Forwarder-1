@@ -17,6 +17,7 @@ import {
   clearBuffer,
   manualSendBatch,
   navigateBotMenu,
+  scanBotMenu,
 } from "../lib/pipelineService.js";
 
 const router: IRouter = Router();
@@ -359,6 +360,51 @@ router.post("/admin/nav-menu", async (_req, res): Promise<void> => {
   try {
     await navigateBotMenu();
     res.json({ ok: true, message: "Menu navigation completed" });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+router.get("/admin/nav-config", async (_req, res): Promise<void> => {
+  const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+  let clickPath: number[] = [0, 1, 0, 3, 0];
+  let pathLabels: string[] = [];
+  try { if (config?.navClickPath) clickPath = JSON.parse(config.navClickPath); } catch { /* default */ }
+  try { if (config?.navPathLabels) pathLabels = JSON.parse(config.navPathLabels); } catch { /* default */ }
+  res.json({ clickPath, pathLabels, filesPerNav: config?.filesPerNav ?? 2 });
+});
+
+router.put("/admin/nav-config", async (req, res): Promise<void> => {
+  const { clickPath, pathLabels, filesPerNav } = req.body as {
+    clickPath?: number[];
+    pathLabels?: string[];
+    filesPerNav?: number;
+  };
+  const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+  if (config) {
+    await db
+      .update(pipelineConfigsTable)
+      .set({
+        navClickPath: JSON.stringify(clickPath ?? []),
+        navPathLabels: JSON.stringify(pathLabels ?? []),
+        filesPerNav: filesPerNav ?? 2,
+      })
+      .where(eq(pipelineConfigsTable.id, config.id));
+  } else {
+    await db.insert(pipelineConfigsTable).values({
+      navClickPath: JSON.stringify(clickPath ?? []),
+      navPathLabels: JSON.stringify(pathLabels ?? []),
+      filesPerNav: filesPerNav ?? 2,
+    });
+  }
+  res.json({ ok: true });
+});
+
+router.post("/admin/nav-scan", async (req, res): Promise<void> => {
+  try {
+    const { path = [] } = req.body as { path?: number[] };
+    const result = await scanBotMenu(path);
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }

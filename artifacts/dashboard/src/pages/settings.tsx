@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -18,7 +18,10 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/hooks/use-toast";
-import { Settings2, Save, Plus, Trash2, Radio, AlertTriangle } from "lucide-react";
+import { Settings2, Save, Plus, Trash2, Radio, AlertTriangle, GitBranch, ChevronRight, RefreshCw, Play, RotateCcw } from "lucide-react";
+
+const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
+const apiUrl = (path: string) => `${BASE}/api${path}`;
 
 const configSchema = z.object({
   generatorBot: z.string().min(1, "Generator bot is required"),
@@ -31,6 +34,363 @@ const channelSchema = z.object({
   channelId: z.string().min(1, "Channel @username or ID is required"),
   label: z.string().optional(),
 });
+
+interface NavConfig {
+  clickPath: number[];
+  pathLabels: string[];
+  filesPerNav: number;
+}
+
+interface ScannedButton {
+  text: string;
+  index: number;
+}
+
+// ── Bot Menu Navigator card ────────────────────────────────────────────────────
+
+function BotMenuNavigator() {
+  const [navConfig, setNavConfig] = useState<NavConfig>({ clickPath: [], pathLabels: [], filesPerNav: 2 });
+  const [configuring, setConfiguring] = useState(false);
+  const [buildPath, setBuildPath] = useState<number[]>([]);
+  const [buildLabels, setBuildLabels] = useState<string[]>([]);
+  const [levelButtons, setLevelButtons] = useState<ScannedButton[] | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [filesPerNav, setFilesPerNav] = useState(2);
+
+  const loadConfig = useCallback(async () => {
+    try {
+      const r = await fetch(apiUrl("/admin/nav-config"));
+      if (r.ok) {
+        const d: NavConfig = await r.json();
+        setNavConfig(d);
+        setFilesPerNav(d.filesPerNav);
+      }
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => { loadConfig(); }, [loadConfig]);
+
+  const scanLevel = useCallback(async (path: number[]) => {
+    setScanning(true);
+    setLevelButtons(null);
+    try {
+      const r = await fetch(apiUrl("/admin/nav-scan"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+      });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        toast({ title: "Scan failed", description: (err as any).error ?? "Unknown error", variant: "destructive" });
+        return;
+      }
+      const d: { buttons: ScannedButton[]; level: number } = await r.json();
+      setLevelButtons(d.buttons);
+    } catch (e) {
+      toast({ title: "Scan failed", description: String(e), variant: "destructive" });
+    } finally {
+      setScanning(false);
+    }
+  }, []);
+
+  const startConfiguring = () => {
+    setBuildPath([]);
+    setBuildLabels([]);
+    setLevelButtons(null);
+    setConfiguring(true);
+    scanLevel([]);
+  };
+
+  const cancelConfiguring = () => {
+    setConfiguring(false);
+    setLevelButtons(null);
+    setBuildPath([]);
+    setBuildLabels([]);
+  };
+
+  const selectButton = (btn: ScannedButton) => {
+    const newPath = [...buildPath, btn.index];
+    const newLabels = [...buildLabels, btn.text];
+    setBuildPath(newPath);
+    setBuildLabels(newLabels);
+    setLevelButtons(null);
+    scanLevel(newPath);
+  };
+
+  const undoLast = () => {
+    const newPath = buildPath.slice(0, -1);
+    const newLabels = buildLabels.slice(0, -1);
+    setBuildPath(newPath);
+    setBuildLabels(newLabels);
+    setLevelButtons(null);
+    scanLevel(newPath);
+  };
+
+  const endPathHere = () => {
+    setLevelButtons(null);
+  };
+
+  const savePath = async () => {
+    setSaving(true);
+    try {
+      const r = await fetch(apiUrl("/admin/nav-config"), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clickPath: buildPath, pathLabels: buildLabels, filesPerNav }),
+      });
+      if (!r.ok) throw new Error("Save failed");
+      setNavConfig({ clickPath: buildPath, pathLabels: buildLabels, filesPerNav });
+      setConfiguring(false);
+      setLevelButtons(null);
+      toast({ title: "Path saved", description: `${buildPath.length} steps saved. Triggers every ${filesPerNav} file${filesPerNav !== 1 ? "s" : ""}.` });
+    } catch (e) {
+      toast({ title: "Save failed", description: String(e), variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateFilesPerNav = async (n: number) => {
+    setFilesPerNav(n);
+    try {
+      await fetch(apiUrl("/admin/nav-config"), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clickPath: navConfig.clickPath, pathLabels: navConfig.pathLabels, filesPerNav: n }),
+      });
+    } catch { /* ignore */ }
+  };
+
+  const runNow = async () => {
+    setRunning(true);
+    try {
+      const r = await fetch(apiUrl("/admin/nav-menu"), { method: "POST" });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error((d as any).error ?? "Unknown error");
+      toast({ title: "Navigation complete", description: "Bot menu navigated successfully — coupons validated." });
+    } catch (e) {
+      toast({ title: "Navigation failed", description: String(e), variant: "destructive" });
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <Card className="bg-card/50 border-border/50">
+      <CardHeader className="border-b border-border/20 bg-muted/10">
+        <div className="flex items-center gap-2">
+          <GitBranch className="w-4 h-4 text-primary" />
+          <CardTitle className="uppercase text-sm tracking-widest">Bot Menu Navigator</CardTitle>
+        </div>
+        <CardDescription className="text-xs">
+          Configure the button sequence navigated automatically after files are sent to the receiver bot.
+          Use "Configure Path" to scan the live bot menus and build your click path interactively.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="pt-4 space-y-4">
+
+        {/* Current saved path display */}
+        <div className="space-y-2">
+          <p className="text-xs uppercase text-muted-foreground tracking-wider">Current Path</p>
+          {navConfig.clickPath.length === 0 ? (
+            <p className="text-xs text-muted-foreground border border-dashed border-border/40 px-3 py-2">
+              No path configured yet. Click "Configure Path" to set one.
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1 px-3 py-2 bg-background/40 border border-border/40 font-mono text-xs">
+              <span className="text-muted-foreground">/start</span>
+              {navConfig.pathLabels.length > 0
+                ? navConfig.pathLabels.map((label, i) => (
+                    <span key={i} className="flex items-center gap-1">
+                      <ChevronRight className="w-3 h-3 text-muted-foreground/50" />
+                      <span className="text-primary">{label}</span>
+                    </span>
+                  ))
+                : navConfig.clickPath.map((idx, i) => (
+                    <span key={i} className="flex items-center gap-1">
+                      <ChevronRight className="w-3 h-3 text-muted-foreground/50" />
+                      <span className="text-primary">Button {idx}</span>
+                    </span>
+                  ))}
+            </div>
+          )}
+
+          <div className="flex items-center gap-3">
+            <label className="text-xs text-muted-foreground uppercase tracking-wider whitespace-nowrap">
+              Trigger every
+            </label>
+            <Input
+              type="number"
+              min={1}
+              max={100}
+              value={filesPerNav}
+              onChange={(e) => updateFilesPerNav(Math.max(1, parseInt(e.target.value) || 1))}
+              className="w-20 font-mono bg-background/50 rounded-none border-border/50 h-7 text-xs text-center"
+            />
+            <span className="text-xs text-muted-foreground">file(s) sent</span>
+          </div>
+        </div>
+
+        {/* Action buttons (when not configuring) */}
+        {!configuring && (
+          <div className="flex gap-2 pt-1">
+            <Button
+              size="sm"
+              variant="outline"
+              className="uppercase tracking-wider text-xs rounded-none"
+              onClick={startConfiguring}
+            >
+              <GitBranch className="w-3 h-3 mr-1.5" />
+              Configure Path
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="uppercase tracking-wider text-xs rounded-none"
+              onClick={runNow}
+              disabled={running || navConfig.clickPath.length === 0}
+            >
+              {running ? <Spinner className="mr-1.5" /> : <Play className="w-3 h-3 mr-1.5" />}
+              Run Now
+            </Button>
+          </div>
+        )}
+
+        {/* Interactive path builder wizard */}
+        {configuring && (
+          <div className="border border-border/40 bg-background/30 p-4 space-y-4">
+
+            {/* Path built so far (breadcrumb) */}
+            <div className="space-y-1">
+              <p className="text-xs uppercase text-muted-foreground tracking-wider">Building path:</p>
+              <div className="flex flex-wrap items-center gap-1 font-mono text-xs min-h-[1.75rem]">
+                <span className="text-muted-foreground">/start</span>
+                {buildLabels.map((label, i) => (
+                  <span key={i} className="flex items-center gap-1">
+                    <ChevronRight className="w-3 h-3 text-muted-foreground/50" />
+                    <span className="text-emerald-400">{label}</span>
+                  </span>
+                ))}
+                {(scanning || levelButtons !== null) && (
+                  <span className="flex items-center gap-1">
+                    <ChevronRight className="w-3 h-3 text-muted-foreground/50" />
+                    <span className="text-muted-foreground animate-pulse">…</span>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Scanning indicator */}
+            {scanning && (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Spinner />
+                <span>Connecting to bot and scanning menu level {buildPath.length + 1}…</span>
+              </div>
+            )}
+
+            {/* Available buttons at current level */}
+            {!scanning && levelButtons !== null && (
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground uppercase tracking-wider">
+                  Level {buildPath.length + 1} — click the button to select:
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {levelButtons.map((btn) => (
+                    <button
+                      key={btn.index}
+                      onClick={() => selectButton(btn)}
+                      className="px-3 py-1.5 text-xs font-mono border border-primary/40 bg-primary/5 hover:bg-primary/20 transition-colors rounded-none text-left"
+                    >
+                      <span className="text-muted-foreground mr-1.5">[{btn.index}]</span>
+                      {btn.text}
+                    </button>
+                  ))}
+                </div>
+                {levelButtons.length === 0 && (
+                  <p className="text-xs text-muted-foreground">No buttons found at this level.</p>
+                )}
+              </div>
+            )}
+
+            {/* End path here (shown once scanning is done and buttons are visible) */}
+            {!scanning && levelButtons !== null && buildPath.length > 0 && (
+              <Button
+                size="sm"
+                variant="secondary"
+                className="text-xs rounded-none uppercase tracking-wider"
+                onClick={endPathHere}
+              >
+                End Path Here ({buildPath.length} step{buildPath.length !== 1 ? "s" : ""})
+              </Button>
+            )}
+
+            {/* Save / undo / cancel (shown after path has at least 1 step and scanning is done and no pending level) */}
+            {!scanning && levelButtons === null && buildPath.length > 0 && (
+              <div className="space-y-3 pt-1 border-t border-border/20">
+                <div className="text-xs text-muted-foreground">
+                  Path complete: <span className="text-foreground font-mono">{buildPath.length} step{buildPath.length !== 1 ? "s" : ""}</span>. Save it or keep drilling down.
+                </div>
+                <div className="flex gap-2 flex-wrap">
+                  <Button
+                    size="sm"
+                    className="uppercase tracking-wider text-xs rounded-none"
+                    onClick={savePath}
+                    disabled={saving}
+                  >
+                    {saving ? <Spinner className="mr-1.5" /> : <Save className="w-3 h-3 mr-1.5" />}
+                    Save Path
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-xs rounded-none uppercase tracking-wider"
+                    onClick={undoLast}
+                  >
+                    <RotateCcw className="w-3 h-3 mr-1.5" />
+                    Undo Last Step
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-xs rounded-none"
+                    onClick={() => scanLevel(buildPath)}
+                  >
+                    <RefreshCw className="w-3 h-3 mr-1.5" />
+                    Continue Scanning
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-xs rounded-none text-muted-foreground"
+                    onClick={cancelConfiguring}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* Cancel button when nothing selected yet */}
+            {!scanning && levelButtons !== null && buildPath.length === 0 && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-xs rounded-none text-muted-foreground"
+                onClick={cancelConfiguring}
+              >
+                Cancel
+              </Button>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── Main Settings page ─────────────────────────────────────────────────────────
 
 export default function Settings() {
   const queryClient = useQueryClient();
@@ -332,7 +692,7 @@ export default function Settings() {
                           />
                         </FormControl>
                         <FormDescription className="text-xs text-muted-foreground">
-                          Lines to accumulate before sending a batch (default 400)
+                          Lines to accumulate before sending a batch (default 500)
                         </FormDescription>
                         <FormMessage />
                       </FormItem>
@@ -377,6 +737,10 @@ export default function Settings() {
           )}
         </CardContent>
       </Card>
+
+      {/* Bot Menu Navigator */}
+      <BotMenuNavigator />
+
       {/* ── Danger Zone ── */}
       <Card className="rounded-none border border-destructive/40 bg-destructive/5">
         <CardHeader className="pb-2">

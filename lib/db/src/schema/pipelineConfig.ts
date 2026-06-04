@@ -9,6 +9,9 @@ export const pipelineConfigsTable = pgTable("pipeline_configs", {
   destinationBot: text("destination_bot").notNull().default(""),
   batchSize: integer("batch_size").notNull().default(500),
   lineFilter: text("line_filter").notNull().default("\\d{9,}"),
+  navClickPath: text("nav_click_path").notNull().default("[0,1,0,3,0]"),
+  navPathLabels: text("nav_path_labels").notNull().default('["STRIKE — Check Cards","Other Gates","Stripe","User SK Tools","SK $1 + Refund"]'),
+  filesPerNav: integer("files_per_nav").notNull().default(2),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 
