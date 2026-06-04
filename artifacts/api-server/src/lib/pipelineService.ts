@@ -594,7 +594,7 @@ async function dispatchGenCommand(
     } catch {}
 
     // Rate-limit guard + send
-    await sleep(8_000);
+    await sleep(25_000);
     await client.sendMessage(genBot, { message: command });
 
     // Wait for bot's initial message before polling
