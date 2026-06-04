@@ -1,0 +1,118 @@
+import { useListBatches } from "@workspace/api-client-react";
+import { format } from "date-fns";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Download, Database, Clock } from "lucide-react";
+import { Spinner } from "@/components/ui/spinner";
+import { toast } from "@/hooks/use-toast";
+
+export default function Batches() {
+  const { data: batches, isLoading } = useListBatches();
+
+  const handleDownload = async (batchId: number) => {
+    try {
+      toast({ title: "Downloading batch", description: `Fetching batch ${batchId}...` });
+      // In a real app we might use useDownloadBatch query, 
+      // but typically downloads are easiest triggered via a direct fetch if returning a file
+      const response = await fetch(`/api/pipeline/batches/${batchId}/download`, {
+        method: "GET"
+      });
+      
+      if (!response.ok) {
+        throw new Error("Failed to download");
+      }
+      
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `batch-${batchId}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      toast({ title: "Download Error", description: err.message, variant: "destructive" });
+    }
+  };
+
+  return (
+    <div className="p-6 max-w-6xl mx-auto space-y-6 font-mono">
+      <div className="flex items-center gap-3 mb-8">
+        <Database className="w-6 h-6 text-primary" />
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight uppercase">Batch Archive</h1>
+          <p className="text-sm text-muted-foreground">Historical records of completed data pipelines</p>
+        </div>
+      </div>
+
+      <Card className="bg-card/50 border-border/50 overflow-hidden">
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader className="bg-muted/20">
+              <TableRow className="border-border/30 hover:bg-transparent">
+                <TableHead className="w-24 uppercase tracking-widest text-xs">ID</TableHead>
+                <TableHead className="uppercase tracking-widest text-xs">Status</TableHead>
+                <TableHead className="uppercase tracking-widest text-xs">Size</TableHead>
+                <TableHead className="uppercase tracking-widest text-xs">Created</TableHead>
+                <TableHead className="uppercase tracking-widest text-xs">Dispatched</TableHead>
+                <TableHead className="text-right uppercase tracking-widest text-xs">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading && (
+                <TableRow>
+                  <TableCell colSpan={6} className="h-32 text-center">
+                    <Spinner className="mx-auto" />
+                  </TableCell>
+                </TableRow>
+              )}
+              
+              {!isLoading && batches?.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={6} className="h-32 text-center text-muted-foreground uppercase text-sm">
+                    No records found
+                  </TableCell>
+                </TableRow>
+              )}
+
+              {batches?.map((batch) => (
+                <TableRow key={batch.id} className="border-border/20 group hover:bg-muted/10 transition-colors" data-testid={`batch-row-${batch.id}`}>
+                  <TableCell className="font-bold">#{batch.id.toString().padStart(4, "0")}</TableCell>
+                  <TableCell>
+                    <Badge variant={batch.status === "completed" ? "default" : "secondary"} className="uppercase rounded-none">
+                      {batch.status}
+                    </Badge>
+                  </TableCell>
+                  <TableCell>{batch.lineCount} rows</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-3 h-3" />
+                      {format(new Date(batch.createdAt), "yyyy-MM-dd HH:mm")}
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {batch.sentAt ? format(new Date(batch.sentAt), "yyyy-MM-dd HH:mm") : "—"}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Button 
+                      variant="ghost" 
+                      size="sm" 
+                      onClick={() => handleDownload(batch.id)}
+                      className="opacity-0 group-hover:opacity-100 transition-opacity uppercase text-xs"
+                      data-testid={`button-download-${batch.id}`}
+                    >
+                      <Download className="w-4 h-4 mr-2" /> Download
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </Card>
+    </div>
+  );
+}

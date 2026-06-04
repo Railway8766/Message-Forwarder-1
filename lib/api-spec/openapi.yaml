@@ -3,20 +3,30 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Telegram Pipeline Dashboard API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: auth
+    description: Telegram authentication
+  - name: pipeline
+    description: Pipeline control and status
+  - name: config
+    description: Pipeline configuration
+  - name: batches
+    description: Batch management
+  - name: activity
+    description: Activity log
+
 paths:
   /healthz:
     get:
       operationId: healthCheck
       tags: [health]
       summary: Health check
-      description: Returns server health status
       responses:
         "200":
           description: Healthy
@@ -24,13 +34,371 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /telegram/auth/status:
+    get:
+      operationId: getAuthStatus
+      tags: [auth]
+      summary: Get Telegram auth status
+      responses:
+        "200":
+          description: Auth status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthStatus"
+
+  /telegram/auth/request:
+    post:
+      operationId: requestAuthCode
+      tags: [auth]
+      summary: Request OTP to phone number
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PhoneInput"
+      responses:
+        "200":
+          description: Code sent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthCodeSent"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /telegram/auth/verify:
+    post:
+      operationId: verifyAuthCode
+      tags: [auth]
+      summary: Verify OTP and authenticate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthVerifyInput"
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthStatus"
+        "400":
+          description: Invalid code
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /telegram/auth/logout:
+    post:
+      operationId: logout
+      tags: [auth]
+      summary: Disconnect Telegram session
+      responses:
+        "200":
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthStatus"
+
+  /pipeline/status:
+    get:
+      operationId: getPipelineStatus
+      tags: [pipeline]
+      summary: Get current pipeline status
+      responses:
+        "200":
+          description: Pipeline status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineStatus"
+
+  /pipeline/start:
+    post:
+      operationId: startPipeline
+      tags: [pipeline]
+      summary: Start the pipeline
+      responses:
+        "200":
+          description: Pipeline started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineStatus"
+        "400":
+          description: Cannot start (not configured or not logged in)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /pipeline/stop:
+    post:
+      operationId: stopPipeline
+      tags: [pipeline]
+      summary: Stop the pipeline
+      responses:
+        "200":
+          description: Pipeline stopped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineStatus"
+
+  /pipeline/buffer/clear:
+    post:
+      operationId: clearBuffer
+      tags: [pipeline]
+      summary: Clear the current in-progress batch buffer
+      responses:
+        "200":
+          description: Buffer cleared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineStatus"
+
+  /pipeline/config:
+    get:
+      operationId: getPipelineConfig
+      tags: [config]
+      summary: Get pipeline configuration
+      responses:
+        "200":
+          description: Current configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineConfig"
+    put:
+      operationId: updatePipelineConfig
+      tags: [config]
+      summary: Update pipeline configuration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PipelineConfigInput"
+      responses:
+        "200":
+          description: Configuration updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineConfig"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /batches:
+    get:
+      operationId: listBatches
+      tags: [batches]
+      summary: List all completed batches
+      responses:
+        "200":
+          description: List of batches
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Batch"
+
+  /batches/{id}/download:
+    get:
+      operationId: downloadBatch
+      tags: [batches]
+      summary: Download batch as text file
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Batch text file
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Batch not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /activity:
+    get:
+      operationId: listActivity
+      tags: [activity]
+      summary: List recent activity log entries
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        "200":
+          description: Activity entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ActivityEntry"
+
 components:
   schemas:
     HealthStatus:
       type: object
+      required: [status]
       properties:
         status:
           type: string
-      required:
-        - status
 
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    AuthStatus:
+      type: object
+      required: [loggedIn]
+      properties:
+        loggedIn:
+          type: boolean
+        phone:
+          type: ["string", "null"]
+        username:
+          type: ["string", "null"]
+        firstName:
+          type: ["string", "null"]
+
+    PhoneInput:
+      type: object
+      required: [phone]
+      properties:
+        phone:
+          type: string
+
+    AuthCodeSent:
+      type: object
+      required: [phoneCodeHash, sessionId]
+      properties:
+        phoneCodeHash:
+          type: string
+        sessionId:
+          type: string
+
+    AuthVerifyInput:
+      type: object
+      required: [phone, phoneCodeHash, code, sessionId]
+      properties:
+        phone:
+          type: string
+        phoneCodeHash:
+          type: string
+        code:
+          type: string
+        sessionId:
+          type: string
+        password:
+          type: ["string", "null"]
+
+    PipelineStatus:
+      type: object
+      required: [running, lineCount, batchTarget, pendingStrings]
+      properties:
+        running:
+          type: boolean
+        lineCount:
+          type: integer
+        batchTarget:
+          type: integer
+        pendingStrings:
+          type: integer
+        lastActivity:
+          type: ["string", "null"]
+        lastExtracted:
+          type: ["string", "null"]
+
+    PipelineConfig:
+      type: object
+      required: [id, sourceChannel, generatorBot, destinationBot, batchSize, updatedAt]
+      properties:
+        id:
+          type: integer
+        sourceChannel:
+          type: string
+        generatorBot:
+          type: string
+        destinationBot:
+          type: string
+        batchSize:
+          type: integer
+        updatedAt:
+          type: string
+
+    PipelineConfigInput:
+      type: object
+      required: [sourceChannel, generatorBot, destinationBot]
+      properties:
+        sourceChannel:
+          type: string
+        generatorBot:
+          type: string
+        destinationBot:
+          type: string
+        batchSize:
+          type: integer
+
+    Batch:
+      type: object
+      required: [id, status, lineCount, createdAt]
+      properties:
+        id:
+          type: integer
+        status:
+          type: string
+        lineCount:
+          type: integer
+        createdAt:
+          type: string
+        sentAt:
+          type: ["string", "null"]
+
+    ActivityEntry:
+      type: object
+      required: [id, type, message, createdAt]
+      properties:
+        id:
+          type: integer
+        type:
+          type: string
+        message:
+          type: string
+        createdAt:
+          type: string
+        metadata:
+          type: ["string", "null"]
