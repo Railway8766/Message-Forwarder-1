@@ -6,6 +6,7 @@ import {
   batchesTable,
   batchLinesTable,
   activityLogTable,
+  sourceChannelsTable,
 } from "@workspace/db";
 import {
   startPipeline,
@@ -41,6 +42,69 @@ router.post("/pipeline/buffer/clear", async (_req, res): Promise<void> => {
   res.json(getPipelineStatus());
 });
 
+// ── Source Channels ──────────────────────────────────────────────────────────
+
+router.get("/pipeline/channels", async (_req, res): Promise<void> => {
+  const channels = await db
+    .select()
+    .from(sourceChannelsTable)
+    .orderBy(sourceChannelsTable.createdAt);
+  res.json(
+    channels.map((c) => ({ ...c, createdAt: c.createdAt.toISOString() })),
+  );
+});
+
+router.post("/pipeline/channels", async (req, res): Promise<void> => {
+  const { channelId, label } = req.body as {
+    channelId?: string;
+    label?: string;
+  };
+
+  if (!channelId || !channelId.trim()) {
+    res.status(400).json({ error: "channelId is required" });
+    return;
+  }
+
+  try {
+    const [created] = await db
+      .insert(sourceChannelsTable)
+      .values({ channelId: channelId.trim(), label: label?.trim() ?? null })
+      .returning();
+    res.json({ ...created, createdAt: created.createdAt.toISOString() });
+  } catch (err: any) {
+    if (err?.code === "23505") {
+      res
+        .status(400)
+        .json({ error: `Channel "${channelId}" is already in the list` });
+    } else {
+      res.status(400).json({ error: String(err) });
+    }
+  }
+});
+
+router.delete("/pipeline/channels/:id", async (req, res): Promise<void> => {
+  const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const id = parseInt(rawId, 10);
+  if (isNaN(id)) {
+    res.status(400).json({ error: "Invalid channel id" });
+    return;
+  }
+
+  const [deleted] = await db
+    .delete(sourceChannelsTable)
+    .where(eq(sourceChannelsTable.id, id))
+    .returning();
+
+  if (!deleted) {
+    res.status(404).json({ error: "Channel not found" });
+    return;
+  }
+
+  res.json({ ok: true });
+});
+
+// ── Config ───────────────────────────────────────────────────────────────────
+
 router.get("/pipeline/config", async (_req, res): Promise<void> => {
   const [config] = await db.select().from(pipelineConfigsTable).limit(1);
 
@@ -48,31 +112,45 @@ router.get("/pipeline/config", async (_req, res): Promise<void> => {
     const [created] = await db
       .insert(pipelineConfigsTable)
       .values({
-        sourceChannel: "",
         generatorBot: "@Zenithv1Bot",
         destinationBot: "",
         batchSize: 400,
       })
       .returning();
-    res.json({ ...created, updatedAt: created.updatedAt.toISOString() });
+    res.json({
+      id: created.id,
+      generatorBot: created.generatorBot,
+      destinationBot: created.destinationBot,
+      batchSize: created.batchSize,
+      lineFilter: created.lineFilter,
+      updatedAt: created.updatedAt.toISOString(),
+    });
     return;
   }
 
-  res.json({ ...config, updatedAt: config.updatedAt.toISOString() });
+  res.json({
+    id: config.id,
+    generatorBot: config.generatorBot,
+    destinationBot: config.destinationBot,
+    batchSize: config.batchSize,
+    lineFilter: config.lineFilter,
+    updatedAt: config.updatedAt.toISOString(),
+  });
 });
 
 router.put("/pipeline/config", async (req, res): Promise<void> => {
-  const { sourceChannel, generatorBot, destinationBot, batchSize } = req.body as {
-    sourceChannel?: string;
-    generatorBot?: string;
-    destinationBot?: string;
-    batchSize?: number;
-  };
+  const { generatorBot, destinationBot, batchSize, lineFilter } =
+    req.body as {
+      generatorBot?: string;
+      destinationBot?: string;
+      batchSize?: number;
+      lineFilter?: string;
+    };
 
-  const { lineFilter } = req.body as { lineFilter?: string };
-
-  if (!sourceChannel || !generatorBot || !destinationBot) {
-    res.status(400).json({ error: "sourceChannel, generatorBot, and destinationBot are required" });
+  if (!generatorBot || !destinationBot) {
+    res
+      .status(400)
+      .json({ error: "generatorBot and destinationBot are required" });
     return;
   }
 
@@ -80,7 +158,9 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
     try {
       new RegExp(lineFilter);
     } catch {
-      res.status(400).json({ error: "lineFilter is not a valid regular expression" });
+      res
+        .status(400)
+        .json({ error: "lineFilter is not a valid regular expression" });
       return;
     }
   }
@@ -91,7 +171,6 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
     const [updated] = await db
       .update(pipelineConfigsTable)
       .set({
-        sourceChannel,
         generatorBot,
         destinationBot,
         batchSize: batchSize ?? 400,
@@ -99,21 +178,36 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
       })
       .where(eq(pipelineConfigsTable.id, existing.id))
       .returning();
-    res.json({ ...updated, updatedAt: updated.updatedAt.toISOString() });
+    res.json({
+      id: updated.id,
+      generatorBot: updated.generatorBot,
+      destinationBot: updated.destinationBot,
+      batchSize: updated.batchSize,
+      lineFilter: updated.lineFilter,
+      updatedAt: updated.updatedAt.toISOString(),
+    });
   } else {
     const [created] = await db
       .insert(pipelineConfigsTable)
       .values({
-        sourceChannel,
         generatorBot,
         destinationBot,
         batchSize: batchSize ?? 400,
         lineFilter: lineFilter ?? "\\d{9,}",
       })
       .returning();
-    res.json({ ...created, updatedAt: created.updatedAt.toISOString() });
+    res.json({
+      id: created.id,
+      generatorBot: created.generatorBot,
+      destinationBot: created.destinationBot,
+      batchSize: created.batchSize,
+      lineFilter: created.lineFilter,
+      updatedAt: created.updatedAt.toISOString(),
+    });
   }
 });
+
+// ── Batches ──────────────────────────────────────────────────────────────────
 
 router.get("/batches", async (_req, res): Promise<void> => {
   const batches = await db
@@ -140,7 +234,10 @@ router.post("/batches/:id/send", async (req, res): Promise<void> => {
     return;
   }
 
-  const [batch] = await db.select().from(batchesTable).where(eq(batchesTable.id, id));
+  const [batch] = await db
+    .select()
+    .from(batchesTable)
+    .where(eq(batchesTable.id, id));
   if (!batch) {
     res.status(404).json({ error: "Batch not found" });
     return;
@@ -148,7 +245,10 @@ router.post("/batches/:id/send", async (req, res): Promise<void> => {
 
   try {
     await manualSendBatch(id);
-    const [updated] = await db.select().from(batchesTable).where(eq(batchesTable.id, id));
+    const [updated] = await db
+      .select()
+      .from(batchesTable)
+      .where(eq(batchesTable.id, id));
     res.json({
       ...updated,
       createdAt: updated!.createdAt.toISOString(),
@@ -169,7 +269,10 @@ router.get("/batches/:id/download", async (req, res): Promise<void> => {
     return;
   }
 
-  const [batch] = await db.select().from(batchesTable).where(eq(batchesTable.id, id));
+  const [batch] = await db
+    .select()
+    .from(batchesTable)
+    .where(eq(batchesTable.id, id));
   if (!batch) {
     res.status(404).json({ error: "Batch not found" });
     return;
@@ -183,9 +286,14 @@ router.get("/batches/:id/download", async (req, res): Promise<void> => {
 
   const content = lines.map((l) => l.content).join("\n");
   res.setHeader("Content-Type", "text/plain");
-  res.setHeader("Content-Disposition", `attachment; filename="batch_${id}.txt"`);
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="batch_${id}.txt"`,
+  );
   res.send(content);
 });
+
+// ── Activity ─────────────────────────────────────────────────────────────────
 
 router.get("/activity", async (req, res): Promise<void> => {
   const limitRaw = req.query["limit"];

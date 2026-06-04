@@ -4,6 +4,7 @@ import {
   requestCode,
   verifyCode,
   logout,
+  importSession,
 } from "../lib/pipelineService.js";
 
 const router: IRouter = Router();
@@ -38,7 +39,9 @@ router.post("/telegram/auth/verify", async (req, res): Promise<void> => {
   };
 
   if (!phone || !phoneCodeHash || !code || !sessionId) {
-    res.status(400).json({ error: "phone, phoneCodeHash, code, and sessionId are required" });
+    res
+      .status(400)
+      .json({ error: "phone, phoneCodeHash, code, and sessionId are required" });
     return;
   }
 
@@ -47,6 +50,21 @@ router.post("/telegram/auth/verify", async (req, res): Promise<void> => {
     res.json(status);
   } catch (err) {
     req.log.error({ err }, "Auth verify failed");
+    res.status(400).json({ error: String(err) });
+  }
+});
+
+router.post("/telegram/auth/import", async (req, res): Promise<void> => {
+  const { sessionString } = req.body as { sessionString?: string };
+  if (!sessionString || !sessionString.trim()) {
+    res.status(400).json({ error: "sessionString is required" });
+    return;
+  }
+  try {
+    const status = await importSession(sessionString);
+    res.json(status);
+  } catch (err) {
+    req.log.error({ err }, "Session import failed");
     res.status(400).json({ error: String(err) });
   }
 });

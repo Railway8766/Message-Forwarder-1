@@ -14,6 +14,8 @@ tags:
     description: Telegram authentication
   - name: pipeline
     description: Pipeline control and status
+  - name: channels
+    description: Source channel management
   - name: config
     description: Pipeline configuration
   - name: batches
@@ -98,6 +100,31 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /telegram/auth/import:
+    post:
+      operationId: importSession
+      tags: [auth]
+      summary: Import a pre-existing GramJS session string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImportSessionInput"
+      responses:
+        "200":
+          description: Session imported
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthStatus"
+        "400":
+          description: Invalid session string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /telegram/auth/logout:
     post:
       operationId: logout
@@ -168,6 +195,73 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PipelineStatus"
+
+  /pipeline/channels:
+    get:
+      operationId: listSourceChannels
+      tags: [channels]
+      summary: List all source channels
+      responses:
+        "200":
+          description: List of source channels
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SourceChannel"
+    post:
+      operationId: addSourceChannel
+      tags: [channels]
+      summary: Add a source channel to monitor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SourceChannelInput"
+      responses:
+        "200":
+          description: Channel added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceChannel"
+        "400":
+          description: Validation error or duplicate
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /pipeline/channels/{id}:
+    delete:
+      operationId: deleteSourceChannel
+      tags: [channels]
+      summary: Remove a source channel
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Channel removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+        "404":
+          description: Channel not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /pipeline/config:
     get:
@@ -333,6 +427,14 @@ components:
         phone:
           type: string
 
+    ImportSessionInput:
+      type: object
+      required: [sessionString]
+      properties:
+        sessionString:
+          type: string
+          description: A raw GramJS StringSession string
+
     AuthCodeSent:
       type: object
       required: [phoneCodeHash, sessionId]
@@ -374,14 +476,36 @@ components:
         lastExtracted:
           type: ["string", "null"]
 
-    PipelineConfig:
+    SourceChannel:
       type: object
-      required: [id, sourceChannel, generatorBot, destinationBot, batchSize, lineFilter, updatedAt]
+      required: [id, channelId, createdAt]
       properties:
         id:
           type: integer
-        sourceChannel:
+        channelId:
           type: string
+        label:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+
+    SourceChannelInput:
+      type: object
+      required: [channelId]
+      properties:
+        channelId:
+          type: string
+          description: "@username or numeric chat ID"
+        label:
+          type: string
+          description: Optional friendly name
+
+    PipelineConfig:
+      type: object
+      required: [id, generatorBot, destinationBot, batchSize, lineFilter, updatedAt]
+      properties:
+        id:
+          type: integer
         generatorBot:
           type: string
         destinationBot:
@@ -396,10 +520,8 @@ components:
 
     PipelineConfigInput:
       type: object
-      required: [sourceChannel, generatorBot, destinationBot]
+      required: [generatorBot, destinationBot]
       properties:
-        sourceChannel:
-          type: string
         generatorBot:
           type: string
         destinationBot:

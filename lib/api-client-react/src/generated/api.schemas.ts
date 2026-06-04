@@ -27,6 +27,11 @@ export interface PhoneInput {
   phone: string;
 }
 
+export interface ImportSessionInput {
+  /** A raw GramJS StringSession string */
+  sessionString: string;
+}
+
 export interface AuthCodeSent {
   phoneCodeHash: string;
   sessionId: string;
@@ -52,9 +57,23 @@ export interface PipelineStatus {
   lastExtracted?: string | null;
 }
 
+export interface SourceChannel {
+  id: number;
+  channelId: string;
+  /** @nullable */
+  label?: string | null;
+  createdAt: string;
+}
+
+export interface SourceChannelInput {
+  /** @username or numeric chat ID */
+  channelId: string;
+  /** Optional friendly name */
+  label?: string;
+}
+
 export interface PipelineConfig {
   id: number;
-  sourceChannel: string;
   generatorBot: string;
   destinationBot: string;
   batchSize: number;
@@ -64,7 +83,6 @@ export interface PipelineConfig {
 }
 
 export interface PipelineConfigInput {
-  sourceChannel: string;
   generatorBot: string;
   destinationBot: string;
   batchSize?: number;
@@ -91,6 +109,10 @@ export interface ActivityEntry {
   /** @nullable */
   metadata?: string | null;
 }
+
+export type DeleteSourceChannel200 = {
+  ok: boolean;
+};
 
 export type ListActivityParams = {
 limit?: number;

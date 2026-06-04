@@ -25,13 +25,17 @@ import type {
   AuthStatus,
   AuthVerifyInput,
   Batch,
+  DeleteSourceChannel200,
   ErrorResponse,
   HealthStatus,
+  ImportSessionInput,
   ListActivityParams,
   PhoneInput,
   PipelineConfig,
   PipelineConfigInput,
-  PipelineStatus
+  PipelineStatus,
+  SourceChannel,
+  SourceChannelInput
 } from './api.schemas';
 
 import { customFetch } from '../custom-fetch';
@@ -340,6 +344,77 @@ export const useVerifyAuthCode = <TError = ErrorType<ErrorResponse>,
         TContext
       > => {
       return useMutation(getVerifyAuthCodeMutationOptions(options));
+    }
+
+export const getImportSessionUrl = () => {
+
+
+
+
+  return `/api/telegram/auth/import`
+}
+
+/**
+ * @summary Import a pre-existing GramJS session string
+ */
+export const importSession = async (importSessionInput: ImportSessionInput, options?: RequestInit): Promise<AuthStatus> => {
+
+  return customFetch<AuthStatus>(getImportSessionUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      importSessionInput,)
+  }
+);}
+
+
+
+
+export const getImportSessionMutationOptions = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof importSession>>, TError,{data: BodyType<ImportSessionInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof importSession>>, TError,{data: BodyType<ImportSessionInput>}, TContext> => {
+
+const mutationKey = ['importSession'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof importSession>>, {data: BodyType<ImportSessionInput>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  importSession(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ImportSessionMutationResult = NonNullable<Awaited<ReturnType<typeof importSession>>>
+    export type ImportSessionMutationBody = BodyType<ImportSessionInput>
+    export type ImportSessionMutationError = ErrorType<ErrorResponse>
+
+    /**
+ * @summary Import a pre-existing GramJS session string
+ */
+export const useImportSession = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof importSession>>, TError,{data: BodyType<ImportSessionInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof importSession>>,
+        TError,
+        {data: BodyType<ImportSessionInput>},
+        TContext
+      > => {
+      return useMutation(getImportSessionMutationOptions(options));
     }
 
 export const getLogoutUrl = () => {
@@ -697,6 +772,224 @@ export const useClearBuffer = <TError = ErrorType<unknown>,
         TContext
       > => {
       return useMutation(getClearBufferMutationOptions(options));
+    }
+
+export const getListSourceChannelsUrl = () => {
+
+
+
+
+  return `/api/pipeline/channels`
+}
+
+/**
+ * @summary List all source channels
+ */
+export const listSourceChannels = async ( options?: RequestInit): Promise<SourceChannel[]> => {
+
+  return customFetch<SourceChannel[]>(getListSourceChannelsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListSourceChannelsQueryKey = () => {
+    return [
+    `/api/pipeline/channels`
+    ] as const;
+    }
+
+
+export const getListSourceChannelsQueryOptions = <TData = Awaited<ReturnType<typeof listSourceChannels>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listSourceChannels>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListSourceChannelsQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listSourceChannels>>> = ({ signal }) => listSourceChannels({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listSourceChannels>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListSourceChannelsQueryResult = NonNullable<Awaited<ReturnType<typeof listSourceChannels>>>
+export type ListSourceChannelsQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary List all source channels
+ */
+
+export function useListSourceChannels<TData = Awaited<ReturnType<typeof listSourceChannels>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listSourceChannels>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListSourceChannelsQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getAddSourceChannelUrl = () => {
+
+
+
+
+  return `/api/pipeline/channels`
+}
+
+/**
+ * @summary Add a source channel to monitor
+ */
+export const addSourceChannel = async (sourceChannelInput: SourceChannelInput, options?: RequestInit): Promise<SourceChannel> => {
+
+  return customFetch<SourceChannel>(getAddSourceChannelUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      sourceChannelInput,)
+  }
+);}
+
+
+
+
+export const getAddSourceChannelMutationOptions = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addSourceChannel>>, TError,{data: BodyType<SourceChannelInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof addSourceChannel>>, TError,{data: BodyType<SourceChannelInput>}, TContext> => {
+
+const mutationKey = ['addSourceChannel'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof addSourceChannel>>, {data: BodyType<SourceChannelInput>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  addSourceChannel(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AddSourceChannelMutationResult = NonNullable<Awaited<ReturnType<typeof addSourceChannel>>>
+    export type AddSourceChannelMutationBody = BodyType<SourceChannelInput>
+    export type AddSourceChannelMutationError = ErrorType<ErrorResponse>
+
+    /**
+ * @summary Add a source channel to monitor
+ */
+export const useAddSourceChannel = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addSourceChannel>>, TError,{data: BodyType<SourceChannelInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof addSourceChannel>>,
+        TError,
+        {data: BodyType<SourceChannelInput>},
+        TContext
+      > => {
+      return useMutation(getAddSourceChannelMutationOptions(options));
+    }
+
+export const getDeleteSourceChannelUrl = (id: number,) => {
+
+
+
+
+  return `/api/pipeline/channels/${id}`
+}
+
+/**
+ * @summary Remove a source channel
+ */
+export const deleteSourceChannel = async (id: number, options?: RequestInit): Promise<DeleteSourceChannel200> => {
+
+  return customFetch<DeleteSourceChannel200>(getDeleteSourceChannelUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+export const getDeleteSourceChannelMutationOptions = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteSourceChannel>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteSourceChannel>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['deleteSourceChannel'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteSourceChannel>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  deleteSourceChannel(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteSourceChannelMutationResult = NonNullable<Awaited<ReturnType<typeof deleteSourceChannel>>>
+
+    export type DeleteSourceChannelMutationError = ErrorType<ErrorResponse>
+
+    /**
+ * @summary Remove a source channel
+ */
+export const useDeleteSourceChannel = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteSourceChannel>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof deleteSourceChannel>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getDeleteSourceChannelMutationOptions(options));
     }
 
 export const getGetPipelineConfigUrl = () => {

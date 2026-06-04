@@ -10,6 +10,14 @@ description: Non-obvious design decisions for the Telegram automation pipeline (
 **Why:** the user gave a 16-digit source example ("1234567891234567, more digits possible") and separately said to capture response lines "more than 8 digit". These are different stages — do not change source extraction to 9+ (it would wrongly take prefixes from any 9-digit token). A code reviewer flagged source-as-9+ as a "blocker"; that is a misread.
 **How to apply:** if the user later says their source numbers are shorter, revisit source extraction; otherwise keep 16+ for source and 9+ for response.
 
+# Multi-channel support
+- Channels stored in `source_channels` table. Pipeline reads all rows at start, adds one event handler with all channelIds. Channel add/remove requires pipeline restart to take effect.
+- Generator bot and lineFilter are re-read from DB on every source message — changes in Settings take effect without restarting the pipeline.
+- `source_channel` column still exists on `pipeline_configs` as a legacy unused field (kept to avoid DROP COLUMN migration).
+
+# Session import
+- `POST /telegram/auth/import` accepts a raw GramJS StringSession string, validates via `client.getMe()`, then stores encrypted. Login page has Phone/OTP vs Session String toggle.
+
 # Prefix dedup (strict, never reuse)
 - `used_prefixes` table, UNIQUE on `prefix`. Reserve atomically with `INSERT ... ON CONFLICT DO NOTHING ... RETURNING` BEFORE sending `/gen`; empty return = already used → skip.
 - Released only on send-failure (catch). Kept on timeout (command was delivered).

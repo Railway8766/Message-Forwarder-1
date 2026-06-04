@@ -60,6 +60,21 @@ export const VerifyAuthCodeResponse = zod.object({
 
 
 /**
+ * @summary Import a pre-existing GramJS session string
+ */
+export const ImportSessionBody = zod.object({
+  "sessionString": zod.string().describe('A raw GramJS StringSession string')
+})
+
+export const ImportSessionResponse = zod.object({
+  "loggedIn": zod.boolean(),
+  "phone": zod.string().nullish(),
+  "username": zod.string().nullish(),
+  "firstName": zod.string().nullish()
+})
+
+
+/**
  * @summary Disconnect Telegram session
  */
 export const LogoutResponse = zod.object({
@@ -123,11 +138,50 @@ export const ClearBufferResponse = zod.object({
 
 
 /**
+ * @summary List all source channels
+ */
+export const ListSourceChannelsResponseItem = zod.object({
+  "id": zod.number(),
+  "channelId": zod.string(),
+  "label": zod.string().nullish(),
+  "createdAt": zod.string()
+})
+export const ListSourceChannelsResponse = zod.array(ListSourceChannelsResponseItem)
+
+
+/**
+ * @summary Add a source channel to monitor
+ */
+export const AddSourceChannelBody = zod.object({
+  "channelId": zod.string().describe('@username or numeric chat ID'),
+  "label": zod.string().optional().describe('Optional friendly name')
+})
+
+export const AddSourceChannelResponse = zod.object({
+  "id": zod.number(),
+  "channelId": zod.string(),
+  "label": zod.string().nullish(),
+  "createdAt": zod.string()
+})
+
+
+/**
+ * @summary Remove a source channel
+ */
+export const DeleteSourceChannelParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const DeleteSourceChannelResponse = zod.object({
+  "ok": zod.boolean()
+})
+
+
+/**
  * @summary Get pipeline configuration
  */
 export const GetPipelineConfigResponse = zod.object({
   "id": zod.number(),
-  "sourceChannel": zod.string(),
   "generatorBot": zod.string(),
   "destinationBot": zod.string(),
   "batchSize": zod.number(),
@@ -140,7 +194,6 @@ export const GetPipelineConfigResponse = zod.object({
  * @summary Update pipeline configuration
  */
 export const UpdatePipelineConfigBody = zod.object({
-  "sourceChannel": zod.string(),
   "generatorBot": zod.string(),
   "destinationBot": zod.string(),
   "batchSize": zod.number().optional(),
@@ -149,7 +202,6 @@ export const UpdatePipelineConfigBody = zod.object({
 
 export const UpdatePipelineConfigResponse = zod.object({
   "id": zod.number(),
-  "sourceChannel": zod.string(),
   "generatorBot": zod.string(),
   "destinationBot": zod.string(),
   "batchSize": zod.number(),

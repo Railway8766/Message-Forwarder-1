@@ -8,7 +8,6 @@
 
 export interface PipelineConfig {
   id: number;
-  sourceChannel: string;
   generatorBot: string;
   destinationBot: string;
   batchSize: number;

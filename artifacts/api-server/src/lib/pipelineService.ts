@@ -10,6 +10,7 @@ import {
   batchLinesTable,
   activityLogTable,
   usedPrefixesTable,
+  sourceChannelsTable,
 } from "@workspace/db";
 import { eq, desc, and } from "drizzle-orm";
 import { logger } from "./logger.js";
@@ -187,6 +188,43 @@ export async function verifyCode(
     username: (me as { username?: string }).username ?? null,
     firstName: (me as { firstName?: string }).firstName ?? null,
   };
+}
+
+// Import a pre-existing GramJS session string directly (no phone/OTP flow).
+// Validates it against Telegram, then stores it encrypted.
+export async function importSession(sessionString: string): Promise<AuthState> {
+  const { apiId, apiHash } = getApiCredentials();
+  const client = new TelegramClient(
+    new StringSession(sessionString.trim()),
+    apiId,
+    apiHash,
+    { connectionRetries: 3 },
+  );
+  await client.connect();
+
+  try {
+    const me = await client.getMe();
+    const encrypted = encryptSession(sessionString.trim());
+
+    await db.delete(telegramSessionsTable);
+    await db.insert(telegramSessionsTable).values({
+      sessionString: encrypted,
+      phone: (me as { phone?: string }).phone ?? null,
+      username: (me as { username?: string }).username ?? null,
+      firstName: (me as { firstName?: string }).firstName ?? null,
+    });
+
+    return {
+      loggedIn: true,
+      phone: (me as { phone?: string }).phone ?? null,
+      username: (me as { username?: string }).username ?? null,
+      firstName: (me as { firstName?: string }).firstName ?? null,
+    };
+  } finally {
+    try {
+      await client.disconnect();
+    } catch {}
+  }
 }
 
 export async function logout(): Promise<void> {
@@ -533,10 +571,17 @@ export async function startPipeline(): Promise<void> {
 
   if (!session) throw new Error("Not logged in to Telegram");
 
-  const [config] = await db.select().from(pipelineConfigsTable).limit(1);
-  if (!config?.sourceChannel || !config?.generatorBot) {
+  const channels = await db.select().from(sourceChannelsTable);
+  if (channels.length === 0) {
     throw new Error(
-      "Pipeline not configured. Set source channel and generator bot first.",
+      "No source channels configured. Add at least one channel in Settings first.",
+    );
+  }
+
+  const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+  if (!config?.generatorBot) {
+    throw new Error(
+      "Generator bot not configured. Set it in Settings first.",
     );
   }
 
@@ -554,15 +599,16 @@ export async function startPipeline(): Promise<void> {
   await monitorClient.connect();
   pipelineRunning = true;
 
+  const channelIds = channels.map((c) => c.channelId);
   await logActivity(
     "start",
-    `Pipeline started. Monitoring: ${config.sourceChannel}`,
+    `Pipeline started. Monitoring ${channelIds.length} channel(s): ${channelIds.join(", ")}`,
   );
 
-  const generatorBot = config.generatorBot;
-  const lineFilter = config.lineFilter;
   const client = monitorClient;
 
+  // Re-read generatorBot / lineFilter on every message so changes in Settings
+  // take effect without restarting the pipeline.
   client.addEventHandler(async (event: NewMessageEvent) => {
     if (!pipelineRunning) return;
 
@@ -570,16 +616,17 @@ export async function startPipeline(): Promise<void> {
     const matches = text.match(/\b\d{16,}\b/g);
 
     if (matches && matches.length > 0) {
+      const [cfg] = await db.select().from(pipelineConfigsTable).limit(1);
+      const generatorBot = cfg?.generatorBot ?? "@Zenithv1Bot";
+      const lineFilter = cfg?.lineFilter ?? "\\d{9,}";
+
       for (const match of matches) {
         await processExtractedString(match, generatorBot, lineFilter, client);
       }
     }
-  }, new NewMessage({ chats: [config.sourceChannel] }));
+  }, new NewMessage({ chats: channelIds }));
 
-  logger.info(
-    { sourceChannel: config.sourceChannel },
-    "Pipeline monitoring started",
-  );
+  logger.info({ channelIds }, "Pipeline monitoring started");
 }
 
 export async function stopPipeline(): Promise<void> {
