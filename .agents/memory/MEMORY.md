@@ -1,0 +1,2 @@
+- [Telegram pipeline digit thresholds](telegram-pipeline.md) — source extraction is 16+ digits, gen-bot response capture is 9+ digits; two distinct rules, don't conflate.
+- [JSX brace/regex gotcha](telegram-pipeline.md) — never put `{16,}` or template literals with `{}` in JSX text; Babel/Vite parse-errors. Use a plain JS string expression.

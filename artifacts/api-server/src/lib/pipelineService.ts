@@ -9,8 +9,9 @@ import {
   batchesTable,
   batchLinesTable,
   activityLogTable,
+  usedPrefixesTable,
 } from "@workspace/db";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, and } from "drizzle-orm";
 import { logger } from "./logger.js";
 
 function getEncryptionKey(): Buffer {
@@ -38,8 +39,17 @@ function matchesLineFilter(line: string, pattern: string): boolean {
   try {
     return new RegExp(pattern).test(line);
   } catch {
-    return /\b\d{16,}\b/.test(line);
+    return /\d{9,}/.test(line);
   }
+}
+
+function shuffle<T>(arr: T[]): T[] {
+  const out = [...arr];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j]!, out[i]!];
+  }
+  return out;
 }
 
 export interface AuthState {
@@ -65,6 +75,20 @@ let batchTarget = 400;
 let pendingStrings = 0;
 let lastActivity: string | null = null;
 let lastExtracted: string | null = null;
+
+// Serializes all batch mutations (append / shuffle / finalize) so they never
+// interleave. The whole pipeline runs in a single Node process, so a
+// promise-chain mutex fully prevents concurrent appends from racing a shuffle's
+// delete+reinsert (which would otherwise drop lines). Not reentrant.
+let batchLock: Promise<unknown> = Promise.resolve();
+function withBatchLock<T>(fn: () => Promise<T>): Promise<T> {
+  const result = batchLock.then(() => fn());
+  batchLock = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
 
 function getApiCredentials() {
   const apiId = process.env["TELEGRAM_API_ID"];
@@ -211,45 +235,128 @@ async function getOrCreateBatch(): Promise<number> {
 async function appendLines(lines: string[]): Promise<void> {
   if (lines.length === 0) return;
 
-  const batchId = await getOrCreateBatch();
+  const finishedBatchId = await withBatchLock(async () => {
+    const batchId = await getOrCreateBatch();
 
-  const [config] = await db.select().from(pipelineConfigsTable).limit(1);
-  const configBatchSize = config?.batchSize ?? 400;
-  batchTarget = configBatchSize;
+    const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+    const configBatchSize = config?.batchSize ?? 400;
+    batchTarget = configBatchSize;
 
-  const toInsert = lines.map((content) => ({ batchId, content }));
-  await db.insert(batchLinesTable).values(toInsert);
+    const toInsert = lines.map((content) => ({ batchId, content }));
+    await db.insert(batchLinesTable).values(toInsert);
 
-  lineCount += lines.length;
-  await db
-    .update(batchesTable)
-    .set({ lineCount })
-    .where(eq(batchesTable.id, batchId));
+    lineCount += lines.length;
+    await db
+      .update(batchesTable)
+      .set({ lineCount })
+      .where(eq(batchesTable.id, batchId));
 
-  await logActivity(
-    "generate",
-    `Captured ${lines.length} lines (total: ${lineCount}/${configBatchSize})`,
-  );
+    await logActivity(
+      "generate",
+      `Captured ${lines.length} lines (total: ${lineCount}/${configBatchSize})`,
+    );
 
-  if (lineCount >= configBatchSize) {
-    await finalizeBatch(batchId);
+    if (lineCount >= configBatchSize) {
+      const finalLineCount = lineCount;
+      // Close the batch to further appends BEFORE shuffling: any queued
+      // appendLines will now create a fresh batch instead of writing into the
+      // one we are about to delete+reinsert.
+      currentBatchId = null;
+      lineCount = 0;
+
+      await shuffleBatchLinesRaw(batchId);
+      // Claim the batch for sending atomically (in_progress -> sending) so a
+      // concurrent manual send cannot also dispatch the same batch.
+      await db
+        .update(batchesTable)
+        .set({ status: "sending" })
+        .where(eq(batchesTable.id, batchId));
+      await logActivity(
+        "batch_complete",
+        `Batch #${batchId} complete with ${finalLineCount} lines, lines shuffled. Sending to destination bot.`,
+      );
+      return batchId;
+    }
+    return null;
+  });
+
+  if (finishedBatchId !== null) {
+    // Network send happens outside the lock; errors are logged and the batch is
+    // rolled back to "ready" for retry (no rethrow on the auto path).
+    await dispatchBatch(finishedBatchId).catch((err) => {
+      logger.error({ err, batchId: finishedBatchId }, "Auto batch send failed");
+    });
   }
 }
 
-async function finalizeBatch(batchId: number): Promise<void> {
-  await db
-    .update(batchesTable)
-    .set({ status: "ready" })
-    .where(eq(batchesTable.id, batchId));
-  await logActivity(
-    "batch_complete",
-    `Batch #${batchId} complete with ${lineCount} lines. Sending to destination bot.`,
-  );
+// Sends a claimed ("sending") batch. On success sendBatchToDestination marks it
+// "sent"; on failure we roll it back to "ready" so it can be retried, then
+// rethrow for the caller to handle.
+async function dispatchBatch(batchId: number): Promise<void> {
+  try {
+    await sendBatchToDestination(batchId);
+  } catch (err) {
+    // Only roll back if the batch is still "sending" — never clobber a batch
+    // that was actually delivered (status already "sent") by a late error such
+    // as a post-send disconnect failure.
+    await db
+      .update(batchesTable)
+      .set({ status: "ready" })
+      .where(and(eq(batchesTable.id, batchId), eq(batchesTable.status, "sending")))
+      .catch(() => {});
+    throw err;
+  }
+}
 
-  currentBatchId = null;
-  lineCount = 0;
+// Manual send entry point. Claims the batch atomically under the lock (closing
+// it to further appends if it is the active batch), shuffles it, marks it
+// "sending", then dispatches outside the lock. Rejects double-sends.
+export async function manualSendBatch(batchId: number): Promise<void> {
+  await withBatchLock(async () => {
+    const [batch] = await db
+      .select()
+      .from(batchesTable)
+      .where(eq(batchesTable.id, batchId));
+    if (!batch) throw new Error("Batch not found");
+    if (batch.status === "sent")
+      throw new Error("Batch has already been sent");
+    if (batch.status === "sending")
+      throw new Error("Batch is already being sent");
 
-  await sendBatchToDestination(batchId);
+    if (currentBatchId === batchId) {
+      currentBatchId = null;
+      lineCount = 0;
+    }
+
+    await shuffleBatchLinesRaw(batchId);
+    await db
+      .update(batchesTable)
+      .set({ status: "sending" })
+      .where(eq(batchesTable.id, batchId));
+  });
+
+  await dispatchBatch(batchId);
+}
+
+async function shuffleBatchLinesRaw(batchId: number): Promise<void> {
+  const lines = await db
+    .select()
+    .from(batchLinesTable)
+    .where(eq(batchLinesTable.batchId, batchId))
+    .orderBy(batchLinesTable.id);
+
+  if (lines.length <= 1) return;
+
+  const shuffled = shuffle(lines.map((l) => l.content));
+
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(batchLinesTable)
+      .where(eq(batchLinesTable.batchId, batchId));
+    await tx
+      .insert(batchLinesTable)
+      .values(shuffled.map((content) => ({ batchId, content })));
+  });
 }
 
 export async function sendBatchToDestination(batchId: number): Promise<void> {
@@ -286,27 +393,38 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
     const fileName = `batch_${batchId}_${Date.now()}.txt`;
     const buffer = Buffer.from(content, "utf-8");
 
-    await client.sendFile(config.destinationBot, {
-      file: buffer,
-      attributes: [
-        {
-          CONSTRUCTOR_ID: 0x15590068,
-          className: "DocumentAttributeFilename",
-          fileName,
-        } as any,
-      ],
-    });
+    try {
+      await client.sendFile(config.destinationBot, {
+        file: buffer,
+        attributes: [
+          {
+            CONSTRUCTOR_ID: 0x15590068,
+            className: "DocumentAttributeFilename",
+            fileName,
+          } as any,
+        ],
+      });
 
-    await db
-      .update(batchesTable)
-      .set({ status: "sent", sentAt: new Date(), fileUrl: `tg:${fileName}` })
-      .where(eq(batchesTable.id, batchId));
-    await logActivity(
-      "send",
-      `Batch #${batchId} sent to ${config.destinationBot}`,
-    );
-
-    await client.disconnect();
+      await db
+        .update(batchesTable)
+        .set({ status: "sent", sentAt: new Date(), fileUrl: `tg:${fileName}` })
+        .where(eq(batchesTable.id, batchId));
+      await logActivity(
+        "send",
+        `Batch #${batchId} sent to ${config.destinationBot}`,
+      );
+    } finally {
+      // Disconnect must never fail the send: once status is "sent" above, a
+      // disconnect error here would otherwise trigger a rollback + duplicate send.
+      try {
+        await client.disconnect();
+      } catch (disconnectErr) {
+        logger.warn(
+          { err: disconnectErr, batchId },
+          "Error disconnecting after batch send (ignored)",
+        );
+      }
+    }
   } catch (err) {
     logger.error({ err }, `Failed to send batch ${batchId}`);
     await logActivity(
@@ -325,6 +443,20 @@ async function processExtractedString(
 ): Promise<void> {
   const prefix = extracted.slice(0, 8);
   const command = `/gen ${prefix}`;
+
+  const reserved = await db
+    .insert(usedPrefixesTable)
+    .values({ prefix })
+    .onConflictDoNothing({ target: usedPrefixesTable.prefix })
+    .returning();
+
+  if (reserved.length === 0) {
+    await logActivity(
+      "skip",
+      `Prefix ${prefix} already used — skipping (no repeats).`,
+    );
+    return;
+  }
 
   lastExtracted = extracted;
   await logActivity("extract", `Extracted: ${extracted}, sending: ${command}`);
@@ -376,6 +508,12 @@ async function processExtractedString(
     });
   } catch (err) {
     pendingStrings = Math.max(0, pendingStrings - 1);
+    // The /gen command never went through — release the reserved prefix so it
+    // can be retried later (timeouts keep it reserved since it was delivered).
+    await db
+      .delete(usedPrefixesTable)
+      .where(eq(usedPrefixesTable.prefix, prefix))
+      .catch(() => {});
     logger.error({ err }, "Error processing extracted string");
     await logActivity(
       "error",

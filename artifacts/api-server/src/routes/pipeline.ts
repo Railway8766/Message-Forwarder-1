@@ -12,7 +12,7 @@ import {
   stopPipeline,
   getPipelineStatus,
   clearBuffer,
-  sendBatchToDestination,
+  manualSendBatch,
 } from "../lib/pipelineService.js";
 
 const router: IRouter = Router();
@@ -49,7 +49,7 @@ router.get("/pipeline/config", async (_req, res): Promise<void> => {
       .insert(pipelineConfigsTable)
       .values({
         sourceChannel: "",
-        generatorBot: "",
+        generatorBot: "@Zenithv1Bot",
         destinationBot: "",
         batchSize: 400,
       })
@@ -108,7 +108,7 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
         generatorBot,
         destinationBot,
         batchSize: batchSize ?? 400,
-        lineFilter: lineFilter ?? "\\b\\d{16,}\\b",
+        lineFilter: lineFilter ?? "\\d{9,}",
       })
       .returning();
     res.json({ ...created, updatedAt: created.updatedAt.toISOString() });
@@ -146,13 +146,8 @@ router.post("/batches/:id/send", async (req, res): Promise<void> => {
     return;
   }
 
-  if (batch.status === "sent") {
-    res.status(400).json({ error: "Batch has already been sent" });
-    return;
-  }
-
   try {
-    await sendBatchToDestination(id);
+    await manualSendBatch(id);
     const [updated] = await db.select().from(batchesTable).where(eq(batchesTable.id, id));
     res.json({
       ...updated,
