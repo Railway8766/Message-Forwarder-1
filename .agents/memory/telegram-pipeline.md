@@ -10,6 +10,12 @@ description: Non-obvious design decisions for the Telegram automation pipeline (
 **Why:** the user gave a 16-digit source example ("1234567891234567, more digits possible") and separately said to capture response lines "more than 8 digit". These are different stages — do not change source extraction to 9+ (it would wrongly take prefixes from any 9-digit token). A code reviewer flagged source-as-9+ as a "blocker"; that is a misread.
 **How to apply:** if the user later says their source numbers are shorter, revisit source extraction; otherwise keep 16+ for source and 9+ for response.
 
+# Historical message scanner
+- `processed_messages` table: UNIQUE (channel_key, message_id). Both the live event handler and the background historical scanner insert here via ON CONFLICT DO NOTHING before processing.
+- Scanner runs in background after pipeline start (4s delay). Fetches 200 messages per channel per cycle, newest first. Advances a per-channel in-memory cursor (offsetId) backward through history when a full batch is already processed.
+- Pace: 2s delay between each processed historical message. 10s between scan cycles with new content; 120s when all channels are exhausted.
+- Cursors are cleared on pipeline stop/start, so each run begins from the newest messages.
+
 # Multi-channel support
 - Channels stored in `source_channels` table. Pipeline reads all rows at start, adds one event handler with all channelIds. Channel add/remove requires pipeline restart to take effect.
 - Generator bot and lineFilter are re-read from DB on every source message — changes in Settings take effect without restarting the pipeline.

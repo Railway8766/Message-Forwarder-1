@@ -11,12 +11,20 @@ import {
   activityLogTable,
   usedPrefixesTable,
   sourceChannelsTable,
+  processedMessagesTable,
 } from "@workspace/db";
 import { eq, desc, and } from "drizzle-orm";
 import { logger } from "./logger.js";
 
+// ── Utilities ─────────────────────────────────────────────────────────────────
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 function getEncryptionKey(): Buffer {
-  const secret = process.env["SESSION_ENCRYPTION_KEY"] ?? process.env["TELEGRAM_API_HASH"] ?? "default-key-change-in-prod";
+  const secret =
+    process.env["SESSION_ENCRYPTION_KEY"] ??
+    process.env["TELEGRAM_API_HASH"] ??
+    "default-key-change-in-prod";
   return createHash("sha256").update(secret).digest();
 }
 
@@ -53,6 +61,19 @@ function shuffle<T>(arr: T[]): T[] {
   return out;
 }
 
+function getApiCredentials() {
+  const apiId = process.env["TELEGRAM_API_ID"];
+  const apiHash = process.env["TELEGRAM_API_HASH"];
+  if (!apiId || !apiHash) {
+    throw new Error(
+      "TELEGRAM_API_ID and TELEGRAM_API_HASH environment variables are required. Get them from https://my.telegram.org/apps",
+    );
+  }
+  return { apiId: parseInt(apiId, 10), apiHash };
+}
+
+// ── Auth types ────────────────────────────────────────────────────────────────
+
 export interface AuthState {
   loggedIn: boolean;
   phone?: string | null;
@@ -66,6 +87,8 @@ interface PendingAuth {
   phone: string;
 }
 
+// ── State ─────────────────────────────────────────────────────────────────────
+
 const pendingAuthSessions = new Map<string, PendingAuth>();
 
 let monitorClient: TelegramClient | null = null;
@@ -77,10 +100,15 @@ let pendingStrings = 0;
 let lastActivity: string | null = null;
 let lastExtracted: string | null = null;
 
+// Per-channel historical scan cursors (in-memory, resets on pipeline restart).
+// Value = the oldest message ID from the last scan; used as offsetId on next
+// cycle to advance further back through history.
+const channelScanCursors = new Map<string, number>();
+
 // Serializes all batch mutations (append / shuffle / finalize) so they never
 // interleave. The whole pipeline runs in a single Node process, so a
 // promise-chain mutex fully prevents concurrent appends from racing a shuffle's
-// delete+reinsert (which would otherwise drop lines). Not reentrant.
+// delete+reinsert. Not reentrant.
 let batchLock: Promise<unknown> = Promise.resolve();
 function withBatchLock<T>(fn: () => Promise<T>): Promise<T> {
   const result = batchLock.then(() => fn());
@@ -91,16 +119,7 @@ function withBatchLock<T>(fn: () => Promise<T>): Promise<T> {
   return result;
 }
 
-function getApiCredentials() {
-  const apiId = process.env["TELEGRAM_API_ID"];
-  const apiHash = process.env["TELEGRAM_API_HASH"];
-  if (!apiId || !apiHash) {
-    throw new Error(
-      "TELEGRAM_API_ID and TELEGRAM_API_HASH environment variables are required. Get them from https://my.telegram.org/apps",
-    );
-  }
-  return { apiId: parseInt(apiId, 10), apiHash };
-}
+// ── Auth ──────────────────────────────────────────────────────────────────────
 
 export async function getAuthStatus(): Promise<AuthState> {
   const [session] = await db
@@ -148,9 +167,7 @@ export async function verifyCode(
 ): Promise<AuthState> {
   const pending = pendingAuthSessions.get(sessionId);
   if (!pending)
-    throw new Error(
-      "Session expired or not found. Please request a new code.",
-    );
+    throw new Error("Session expired or not found. Please request a new code.");
 
   const { client } = pending;
 
@@ -191,7 +208,6 @@ export async function verifyCode(
 }
 
 // Import a pre-existing GramJS session string directly (no phone/OTP flow).
-// Validates it against Telegram, then stores it encrypted.
 export async function importSession(sessionString: string): Promise<AuthState> {
   const { apiId, apiHash } = getApiCredentials();
   const client = new TelegramClient(
@@ -234,6 +250,8 @@ export async function logout(): Promise<void> {
   await db.delete(telegramSessionsTable);
 }
 
+// ── Status ────────────────────────────────────────────────────────────────────
+
 export function getPipelineStatus() {
   return {
     running: pipelineRunning,
@@ -245,11 +263,9 @@ export function getPipelineStatus() {
   };
 }
 
-async function logActivity(
-  type: string,
-  message: string,
-  metadata?: string,
-) {
+// ── Activity log ──────────────────────────────────────────────────────────────
+
+async function logActivity(type: string, message: string, metadata?: string) {
   try {
     await db.insert(activityLogTable).values({ type, message, metadata });
     lastActivity = new Date().toISOString();
@@ -257,6 +273,8 @@ async function logActivity(
     logger.error({ err }, "Failed to log activity");
   }
 }
+
+// ── Batch management ──────────────────────────────────────────────────────────
 
 async function getOrCreateBatch(): Promise<number> {
   if (currentBatchId !== null) return currentBatchId;
@@ -296,22 +314,17 @@ async function appendLines(lines: string[]): Promise<void> {
 
     if (lineCount >= configBatchSize) {
       const finalLineCount = lineCount;
-      // Close the batch to further appends BEFORE shuffling: any queued
-      // appendLines will now create a fresh batch instead of writing into the
-      // one we are about to delete+reinsert.
       currentBatchId = null;
       lineCount = 0;
 
       await shuffleBatchLinesRaw(batchId);
-      // Claim the batch for sending atomically (in_progress -> sending) so a
-      // concurrent manual send cannot also dispatch the same batch.
       await db
         .update(batchesTable)
         .set({ status: "sending" })
         .where(eq(batchesTable.id, batchId));
       await logActivity(
         "batch_complete",
-        `Batch #${batchId} complete with ${finalLineCount} lines, lines shuffled. Sending to destination bot.`,
+        `Batch #${batchId} complete with ${finalLineCount} lines, shuffled. Sending to destination bot.`,
       );
       return batchId;
     }
@@ -319,36 +332,30 @@ async function appendLines(lines: string[]): Promise<void> {
   });
 
   if (finishedBatchId !== null) {
-    // Network send happens outside the lock; errors are logged and the batch is
-    // rolled back to "ready" for retry (no rethrow on the auto path).
     await dispatchBatch(finishedBatchId).catch((err) => {
       logger.error({ err, batchId: finishedBatchId }, "Auto batch send failed");
     });
   }
 }
 
-// Sends a claimed ("sending") batch. On success sendBatchToDestination marks it
-// "sent"; on failure we roll it back to "ready" so it can be retried, then
-// rethrow for the caller to handle.
 async function dispatchBatch(batchId: number): Promise<void> {
   try {
     await sendBatchToDestination(batchId);
   } catch (err) {
-    // Only roll back if the batch is still "sending" — never clobber a batch
-    // that was actually delivered (status already "sent") by a late error such
-    // as a post-send disconnect failure.
     await db
       .update(batchesTable)
       .set({ status: "ready" })
-      .where(and(eq(batchesTable.id, batchId), eq(batchesTable.status, "sending")))
+      .where(
+        and(
+          eq(batchesTable.id, batchId),
+          eq(batchesTable.status, "sending"),
+        ),
+      )
       .catch(() => {});
     throw err;
   }
 }
 
-// Manual send entry point. Claims the batch atomically under the lock (closing
-// it to further appends if it is the active batch), shuffles it, marks it
-// "sending", then dispatches outside the lock. Rejects double-sends.
 export async function manualSendBatch(batchId: number): Promise<void> {
   await withBatchLock(async () => {
     const [batch] = await db
@@ -356,10 +363,8 @@ export async function manualSendBatch(batchId: number): Promise<void> {
       .from(batchesTable)
       .where(eq(batchesTable.id, batchId));
     if (!batch) throw new Error("Batch not found");
-    if (batch.status === "sent")
-      throw new Error("Batch has already been sent");
-    if (batch.status === "sending")
-      throw new Error("Batch is already being sent");
+    if (batch.status === "sent") throw new Error("Batch has already been sent");
+    if (batch.status === "sending") throw new Error("Batch is already being sent");
 
     if (currentBatchId === batchId) {
       currentBatchId = null;
@@ -388,9 +393,7 @@ async function shuffleBatchLinesRaw(batchId: number): Promise<void> {
   const shuffled = shuffle(lines.map((l) => l.content));
 
   await db.transaction(async (tx) => {
-    await tx
-      .delete(batchLinesTable)
-      .where(eq(batchLinesTable.batchId, batchId));
+    await tx.delete(batchLinesTable).where(eq(batchLinesTable.batchId, batchId));
     await tx
       .insert(batchLinesTable)
       .values(shuffled.map((content) => ({ batchId, content })));
@@ -408,8 +411,7 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
     if (!session) throw new Error("Not logged in to Telegram");
 
     const [config] = await db.select().from(pipelineConfigsTable).limit(1);
-    if (!config?.destinationBot)
-      throw new Error("Destination bot not configured");
+    if (!config?.destinationBot) throw new Error("Destination bot not configured");
 
     const lines = await db
       .select()
@@ -447,13 +449,8 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
         .update(batchesTable)
         .set({ status: "sent", sentAt: new Date(), fileUrl: `tg:${fileName}` })
         .where(eq(batchesTable.id, batchId));
-      await logActivity(
-        "send",
-        `Batch #${batchId} sent to ${config.destinationBot}`,
-      );
+      await logActivity("send", `Batch #${batchId} sent to ${config.destinationBot}`);
     } finally {
-      // Disconnect must never fail the send: once status is "sent" above, a
-      // disconnect error here would otherwise trigger a rollback + duplicate send.
       try {
         await client.disconnect();
       } catch (disconnectErr) {
@@ -465,13 +462,12 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
     }
   } catch (err) {
     logger.error({ err }, `Failed to send batch ${batchId}`);
-    await logActivity(
-      "error",
-      `Failed to send batch #${batchId}: ${String(err)}`,
-    );
+    await logActivity("error", `Failed to send batch #${batchId}: ${String(err)}`);
     throw err;
   }
 }
+
+// ── Extraction ────────────────────────────────────────────────────────────────
 
 async function processExtractedString(
   extracted: string,
@@ -489,10 +485,7 @@ async function processExtractedString(
     .returning();
 
   if (reserved.length === 0) {
-    await logActivity(
-      "skip",
-      `Prefix ${prefix} already used — skipping (no repeats).`,
-    );
+    await logActivity("skip", `Prefix ${prefix} already used — skipping (no repeats).`);
     return;
   }
 
@@ -507,13 +500,9 @@ async function processExtractedString(
       const handler = async (event: NewMessageEvent) => {
         const msg = event.message;
         const sender = await msg.getSender();
-        const senderUsername =
-          (sender as { username?: string }).username ?? "";
+        const senderUsername = (sender as { username?: string }).username ?? "";
 
-        if (
-          senderUsername.toLowerCase() !==
-          genBot.replace("@", "").toLowerCase()
-        )
+        if (senderUsername.toLowerCase() !== genBot.replace("@", "").toLowerCase())
           return;
 
         const text = msg.text ?? "";
@@ -522,10 +511,7 @@ async function processExtractedString(
           .filter((line) => matchesLineFilter(line, lineFilter));
 
         if (matchedLines.length > 0) {
-          client.removeEventHandler(
-            handler,
-            new NewMessage({ fromUsers: [genBot] }),
-          );
+          client.removeEventHandler(handler, new NewMessage({ fromUsers: [genBot] }));
           pendingStrings = Math.max(0, pendingStrings - 1);
           await appendLines(matchedLines);
           resolve();
@@ -535,10 +521,7 @@ async function processExtractedString(
       client.addEventHandler(handler, new NewMessage({ fromUsers: [genBot] }));
 
       setTimeout(() => {
-        client.removeEventHandler(
-          handler,
-          new NewMessage({ fromUsers: [genBot] }),
-        );
+        client.removeEventHandler(handler, new NewMessage({ fromUsers: [genBot] }));
         pendingStrings = Math.max(0, pendingStrings - 1);
         logger.warn({ command }, "Timeout waiting for gen bot response");
         resolve();
@@ -546,19 +529,138 @@ async function processExtractedString(
     });
   } catch (err) {
     pendingStrings = Math.max(0, pendingStrings - 1);
-    // The /gen command never went through — release the reserved prefix so it
-    // can be retried later (timeouts keep it reserved since it was delivered).
     await db
       .delete(usedPrefixesTable)
       .where(eq(usedPrefixesTable.prefix, prefix))
       .catch(() => {});
     logger.error({ err }, "Error processing extracted string");
-    await logActivity(
-      "error",
-      `Error processing ${extracted}: ${String(err)}`,
-    );
+    await logActivity("error", `Error processing ${extracted}: ${String(err)}`);
   }
 }
+
+// ── Historical message scanner ────────────────────────────────────────────────
+//
+// Scans source channels for old messages with 16-digit numbers that the live
+// event handler hasn't seen yet. Uses the processed_messages table to ensure
+// each source message is only processed once (strict, same as prefix dedup).
+// Runs in background while the pipeline is active; advances a per-channel
+// cursor backward through history as recent messages are exhausted.
+
+async function tryMarkProcessed(channelKey: string, messageId: number): Promise<boolean> {
+  const inserted = await db
+    .insert(processedMessagesTable)
+    .values({ channelKey, messageId })
+    .onConflictDoNothing()
+    .returning();
+  return inserted.length > 0; // true = first time seeing this message
+}
+
+async function scanChannelHistory(
+  channelId: string,
+  client: TelegramClient,
+  generatorBot: string,
+  lineFilter: string,
+): Promise<{ processedAny: boolean; oldestMsgId: number | null }> {
+  const cursor = channelScanCursors.get(channelId) ?? 0;
+  const params: Record<string, unknown> = { limit: 200 };
+  if (cursor > 0) params["offsetId"] = cursor;
+
+  let processedAny = false;
+  let oldestMsgId: number | null = null;
+
+  try {
+    for await (const msg of client.iterMessages(channelId, params as any)) {
+      if (!pipelineRunning) break;
+
+      const msgId = Number((msg as any).id);
+      const channelKey = String((msg as any).chatId ?? channelId);
+
+      if (oldestMsgId === null || msgId < oldestMsgId) oldestMsgId = msgId;
+
+      const isNew = await tryMarkProcessed(channelKey, msgId);
+      if (!isNew) continue; // already handled by event handler or a prior scan
+
+      const text: string = (msg as any).text ?? "";
+      const matches = text.match(/\b\d{16,}\b/g);
+      if (!matches || matches.length === 0) continue;
+
+      processedAny = true;
+      await logActivity("history", `Scanning old message #${msgId} from ${channelId}`);
+
+      for (const match of matches) {
+        if (!pipelineRunning) break;
+        await processExtractedString(match, generatorBot, lineFilter, client);
+      }
+
+      // Pace historical processing: give the event handler time to breathe
+      await sleep(2000);
+    }
+  } catch (err) {
+    logger.warn({ err, channelId }, "Error iterating channel history (will retry)");
+  }
+
+  return { processedAny, oldestMsgId };
+}
+
+async function runHistoricalScanner(client: TelegramClient): Promise<void> {
+  // Give the live event handler a moment to register before we start
+  await sleep(4000);
+  logger.info("Historical message scanner started");
+
+  while (pipelineRunning) {
+    try {
+      const channels = await db.select().from(sourceChannelsTable);
+      const [cfg] = await db.select().from(pipelineConfigsTable).limit(1);
+      const generatorBot = cfg?.generatorBot ?? "@Zenithv1Bot";
+      const lineFilter = cfg?.lineFilter ?? "\\d{9,}";
+
+      let anyProcessed = false;
+      let allExhausted = true; // true if every channel had nothing new in this batch
+
+      for (const ch of channels) {
+        if (!pipelineRunning) break;
+
+        const { processedAny, oldestMsgId } = await scanChannelHistory(
+          ch.channelId,
+          client,
+          generatorBot,
+          lineFilter,
+        );
+
+        if (processedAny) {
+          anyProcessed = true;
+          allExhausted = false;
+          // Reset cursor so next cycle re-checks from newest (new messages may have arrived)
+          channelScanCursors.delete(ch.channelId);
+        } else if (oldestMsgId !== null) {
+          // Entire batch of 200 was already processed → advance cursor further back
+          channelScanCursors.set(ch.channelId, oldestMsgId);
+          // Not truly exhausted; there may be older messages
+          allExhausted = false;
+        }
+        // If oldestMsgId === null, the channel has no messages at all → stay exhausted
+      }
+
+      void anyProcessed; // used only for logging below
+
+      if (allExhausted) {
+        // Every channel is empty; wait longer before polling again
+        logger.info("Historical scanner: all channels exhausted, waiting 120s");
+        await sleep(120_000);
+      } else {
+        // Either found new content, or still have older history to explore
+        await sleep(10_000);
+      }
+    } catch (err) {
+      logger.warn({ err }, "Historical scanner cycle failed");
+      await sleep(30_000);
+    }
+  }
+
+  logger.info("Historical message scanner stopped");
+}
+
+// ── Pipeline control ──────────────────────────────────────────────────────────
 
 export async function startPipeline(): Promise<void> {
   if (pipelineRunning) return;
@@ -580,21 +682,17 @@ export async function startPipeline(): Promise<void> {
 
   const [config] = await db.select().from(pipelineConfigsTable).limit(1);
   if (!config?.generatorBot) {
-    throw new Error(
-      "Generator bot not configured. Set it in Settings first.",
-    );
+    throw new Error("Generator bot not configured. Set it in Settings first.");
   }
 
   batchTarget = config.batchSize;
+  channelScanCursors.clear(); // fresh scan from newest on each pipeline start
 
   const { apiId, apiHash } = getApiCredentials();
   const plainSession = decryptSession(session.sessionString);
-  monitorClient = new TelegramClient(
-    new StringSession(plainSession),
-    apiId,
-    apiHash,
-    { connectionRetries: 5 },
-  );
+  monitorClient = new TelegramClient(new StringSession(plainSession), apiId, apiHash, {
+    connectionRetries: 5,
+  });
 
   await monitorClient.connect();
   pipelineRunning = true;
@@ -607,15 +705,28 @@ export async function startPipeline(): Promise<void> {
 
   const client = monitorClient;
 
-  // Re-read generatorBot / lineFilter on every message so changes in Settings
-  // take effect without restarting the pipeline.
+  // Live event handler: marks each incoming message as processed so the
+  // historical scanner won't re-process it.
   client.addEventHandler(async (event: NewMessageEvent) => {
     if (!pipelineRunning) return;
 
-    const text = event.message?.text ?? "";
+    const msg = event.message;
+    const channelKey = String((msg as any).chatId ?? "");
+    const messageId = Number((msg as any).id ?? 0);
+
+    // Claim this message before extracting — prevents historical scanner racing
+    if (channelKey && messageId) {
+      await db
+        .insert(processedMessagesTable)
+        .values({ channelKey, messageId })
+        .onConflictDoNothing();
+    }
+
+    const text = msg?.text ?? "";
     const matches = text.match(/\b\d{16,}\b/g);
 
     if (matches && matches.length > 0) {
+      // Re-read config on each message so bot/filter changes take effect without restart
       const [cfg] = await db.select().from(pipelineConfigsTable).limit(1);
       const generatorBot = cfg?.generatorBot ?? "@Zenithv1Bot";
       const lineFilter = cfg?.lineFilter ?? "\\d{9,}";
@@ -626,12 +737,16 @@ export async function startPipeline(): Promise<void> {
     }
   }, new NewMessage({ chats: channelIds }));
 
+  // Historical scanner runs in background — non-blocking
+  void runHistoricalScanner(client);
+
   logger.info({ channelIds }, "Pipeline monitoring started");
 }
 
 export async function stopPipeline(): Promise<void> {
   pipelineRunning = false;
   pendingStrings = 0;
+  channelScanCursors.clear();
 
   if (monitorClient) {
     try {
