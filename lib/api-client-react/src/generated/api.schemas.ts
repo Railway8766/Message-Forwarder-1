@@ -58,6 +58,8 @@ export interface PipelineConfig {
   generatorBot: string;
   destinationBot: string;
   batchSize: number;
+  /** Regex pattern to match lines from the generator bot response */
+  lineFilter: string;
   updatedAt: string;
 }
 
@@ -66,12 +68,16 @@ export interface PipelineConfigInput {
   generatorBot: string;
   destinationBot: string;
   batchSize?: number;
+  /** Regex pattern to match lines from the generator bot response */
+  lineFilter?: string;
 }
 
 export interface Batch {
   id: number;
   status: string;
   lineCount: number;
+  /** @nullable */
+  fileUrl?: string | null;
   createdAt: string;
   /** @nullable */
   sentAt?: string | null;

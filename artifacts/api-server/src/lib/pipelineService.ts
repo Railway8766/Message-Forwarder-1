@@ -1,6 +1,7 @@
 import { TelegramClient } from "telegram";
 import { StringSession } from "telegram/sessions/index.js";
 import { NewMessage, NewMessageEvent } from "telegram/events/index.js";
+import { createCipheriv, createDecipheriv, randomBytes, createHash } from "crypto";
 import { db } from "@workspace/db";
 import {
   telegramSessionsTable,
@@ -12,8 +13,33 @@ import {
 import { eq, desc } from "drizzle-orm";
 import { logger } from "./logger.js";
 
-function hasSixteenDigits(line: string): boolean {
-  return /\b\d{16,}\b/.test(line);
+function getEncryptionKey(): Buffer {
+  const secret = process.env["SESSION_ENCRYPTION_KEY"] ?? process.env["TELEGRAM_API_HASH"] ?? "default-key-change-in-prod";
+  return createHash("sha256").update(secret).digest();
+}
+
+function encryptSession(plain: string): string {
+  const iv = randomBytes(16);
+  const cipher = createCipheriv("aes-256-cbc", getEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  return iv.toString("hex") + ":" + encrypted.toString("hex");
+}
+
+function decryptSession(stored: string): string {
+  if (!stored.includes(":")) return stored;
+  const [ivHex, encHex] = stored.split(":", 2);
+  const iv = Buffer.from(ivHex!, "hex");
+  const enc = Buffer.from(encHex!, "hex");
+  const decipher = createDecipheriv("aes-256-cbc", getEncryptionKey(), iv);
+  return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
+}
+
+function matchesLineFilter(line: string, pattern: string): boolean {
+  try {
+    return new RegExp(pattern).test(line);
+  } catch {
+    return /\b\d{16,}\b/.test(line);
+  }
 }
 
 export interface AuthState {
@@ -35,6 +61,7 @@ let monitorClient: TelegramClient | null = null;
 let pipelineRunning = false;
 let currentBatchId: number | null = null;
 let lineCount = 0;
+let batchTarget = 400;
 let pendingStrings = 0;
 let lastActivity: string | null = null;
 let lastExtracted: string | null = null;
@@ -101,7 +128,6 @@ export async function verifyCode(
     );
 
   const { client } = pending;
-  const { apiId, apiHash } = getApiCredentials();
 
   try {
     await client.start({
@@ -112,13 +138,13 @@ export async function verifyCode(
         throw err;
       },
     });
-    void apiId;
-    void apiHash;
+    void phoneCodeHash;
   } finally {
     pendingAuthSessions.delete(sessionId);
   }
 
-  const sessionString = client.session.save() as unknown as string;
+  const plainSession = client.session.save() as unknown as string;
+  const sessionString = encryptSession(plainSession);
   const me = await client.getMe();
 
   await db.delete(telegramSessionsTable);
@@ -150,10 +176,10 @@ export function getPipelineStatus() {
   return {
     running: pipelineRunning,
     lineCount,
-    batchTarget: 400,
+    batchTarget,
     pendingStrings,
-    lastActivity: lastActivity,
-    lastExtracted: lastExtracted,
+    lastActivity,
+    lastExtracted,
   };
 }
 
@@ -188,7 +214,8 @@ async function appendLines(lines: string[]): Promise<void> {
   const batchId = await getOrCreateBatch();
 
   const [config] = await db.select().from(pipelineConfigsTable).limit(1);
-  const batchSize = config?.batchSize ?? 400;
+  const configBatchSize = config?.batchSize ?? 400;
+  batchTarget = configBatchSize;
 
   const toInsert = lines.map((content) => ({ batchId, content }));
   await db.insert(batchLinesTable).values(toInsert);
@@ -201,10 +228,10 @@ async function appendLines(lines: string[]): Promise<void> {
 
   await logActivity(
     "generate",
-    `Captured ${lines.length} lines (total: ${lineCount}/${batchSize})`,
+    `Captured ${lines.length} lines (total: ${lineCount}/${configBatchSize})`,
   );
 
-  if (lineCount >= batchSize) {
+  if (lineCount >= configBatchSize) {
     await finalizeBatch(batchId);
   }
 }
@@ -246,8 +273,9 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
       .orderBy(batchLinesTable.id);
 
     const { apiId, apiHash } = getApiCredentials();
+    const plainSession = decryptSession(session.sessionString);
     const client = new TelegramClient(
-      new StringSession(session.sessionString),
+      new StringSession(plainSession),
       apiId,
       apiHash,
       { connectionRetries: 3 },
@@ -271,7 +299,7 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
 
     await db
       .update(batchesTable)
-      .set({ status: "sent", sentAt: new Date() })
+      .set({ status: "sent", sentAt: new Date(), fileUrl: `tg:${fileName}` })
       .where(eq(batchesTable.id, batchId));
     await logActivity(
       "send",
@@ -292,6 +320,7 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
 async function processExtractedString(
   extracted: string,
   genBot: string,
+  lineFilter: string,
   client: TelegramClient,
 ): Promise<void> {
   const prefix = extracted.slice(0, 8);
@@ -320,7 +349,7 @@ async function processExtractedString(
         const text = msg.text ?? "";
         const matchedLines = text
           .split("\n")
-          .filter((line) => hasSixteenDigits(line));
+          .filter((line) => matchesLineFilter(line, lineFilter));
 
         if (matchedLines.length > 0) {
           client.removeEventHandler(
@@ -373,9 +402,12 @@ export async function startPipeline(): Promise<void> {
     );
   }
 
+  batchTarget = config.batchSize;
+
   const { apiId, apiHash } = getApiCredentials();
+  const plainSession = decryptSession(session.sessionString);
   monitorClient = new TelegramClient(
-    new StringSession(session.sessionString),
+    new StringSession(plainSession),
     apiId,
     apiHash,
     { connectionRetries: 5 },
@@ -390,6 +422,7 @@ export async function startPipeline(): Promise<void> {
   );
 
   const generatorBot = config.generatorBot;
+  const lineFilter = config.lineFilter;
   const client = monitorClient;
 
   client.addEventHandler(async (event: NewMessageEvent) => {
@@ -400,7 +433,7 @@ export async function startPipeline(): Promise<void> {
 
     if (matches && matches.length > 0) {
       for (const match of matches) {
-        await processExtractedString(match, generatorBot, client);
+        await processExtractedString(match, generatorBot, lineFilter, client);
       }
     }
   }, new NewMessage({ chats: [config.sourceChannel] }));

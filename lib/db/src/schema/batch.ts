@@ -6,6 +6,7 @@ export const batchesTable = pgTable("batches", {
   id: serial("id").primaryKey(),
   status: text("status").notNull().default("pending"),
   lineCount: integer("line_count").notNull().default(0),
+  fileUrl: text("file_url"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   sentAt: timestamp("sent_at", { withTimezone: true }),
 });

@@ -8,6 +8,7 @@ export const pipelineConfigsTable = pgTable("pipeline_configs", {
   generatorBot: text("generator_bot").notNull().default(""),
   destinationBot: text("destination_bot").notNull().default(""),
   batchSize: integer("batch_size").notNull().default(400),
+  lineFilter: text("line_filter").notNull().default("\\b\\d{16,}\\b"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 

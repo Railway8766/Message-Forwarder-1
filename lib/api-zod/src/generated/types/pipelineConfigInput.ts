@@ -11,4 +11,6 @@ export interface PipelineConfigInput {
   generatorBot: string;
   destinationBot: string;
   batchSize?: number;
+  /** Regex pattern to match lines from the generator bot response */
+  lineFilter?: string;
 }

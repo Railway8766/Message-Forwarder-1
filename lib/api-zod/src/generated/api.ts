@@ -131,6 +131,7 @@ export const GetPipelineConfigResponse = zod.object({
   "generatorBot": zod.string(),
   "destinationBot": zod.string(),
   "batchSize": zod.number(),
+  "lineFilter": zod.string().describe('Regex pattern to match lines from the generator bot response'),
   "updatedAt": zod.string()
 })
 
@@ -142,7 +143,8 @@ export const UpdatePipelineConfigBody = zod.object({
   "sourceChannel": zod.string(),
   "generatorBot": zod.string(),
   "destinationBot": zod.string(),
-  "batchSize": zod.number().optional()
+  "batchSize": zod.number().optional(),
+  "lineFilter": zod.string().optional().describe('Regex pattern to match lines from the generator bot response')
 })
 
 export const UpdatePipelineConfigResponse = zod.object({
@@ -151,6 +153,7 @@ export const UpdatePipelineConfigResponse = zod.object({
   "generatorBot": zod.string(),
   "destinationBot": zod.string(),
   "batchSize": zod.number(),
+  "lineFilter": zod.string().describe('Regex pattern to match lines from the generator bot response'),
   "updatedAt": zod.string()
 })
 
@@ -162,6 +165,7 @@ export const ListBatchesResponseItem = zod.object({
   "id": zod.number(),
   "status": zod.string(),
   "lineCount": zod.number(),
+  "fileUrl": zod.string().nullish(),
   "createdAt": zod.string(),
   "sentAt": zod.string().nullish()
 })
@@ -179,6 +183,7 @@ export const SendBatchResponse = zod.object({
   "id": zod.number(),
   "status": zod.string(),
   "lineCount": zod.number(),
+  "fileUrl": zod.string().nullish(),
   "createdAt": zod.string(),
   "sentAt": zod.string().nullish()
 })

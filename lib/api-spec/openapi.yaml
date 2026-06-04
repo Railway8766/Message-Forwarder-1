@@ -376,7 +376,7 @@ components:
 
     PipelineConfig:
       type: object
-      required: [id, sourceChannel, generatorBot, destinationBot, batchSize, updatedAt]
+      required: [id, sourceChannel, generatorBot, destinationBot, batchSize, lineFilter, updatedAt]
       properties:
         id:
           type: integer
@@ -388,6 +388,9 @@ components:
           type: string
         batchSize:
           type: integer
+        lineFilter:
+          type: string
+          description: Regex pattern to match lines from the generator bot response
         updatedAt:
           type: string
 
@@ -403,6 +406,9 @@ components:
           type: string
         batchSize:
           type: integer
+        lineFilter:
+          type: string
+          description: Regex pattern to match lines from the generator bot response
 
     Batch:
       type: object
@@ -414,6 +420,8 @@ components:
           type: string
         lineCount:
           type: integer
+        fileUrl:
+          type: ["string", "null"]
         createdAt:
           type: string
         sentAt:

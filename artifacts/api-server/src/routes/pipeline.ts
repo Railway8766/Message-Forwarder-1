@@ -69,9 +69,20 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
     batchSize?: number;
   };
 
+  const { lineFilter } = req.body as { lineFilter?: string };
+
   if (!sourceChannel || !generatorBot || !destinationBot) {
     res.status(400).json({ error: "sourceChannel, generatorBot, and destinationBot are required" });
     return;
+  }
+
+  if (lineFilter) {
+    try {
+      new RegExp(lineFilter);
+    } catch {
+      res.status(400).json({ error: "lineFilter is not a valid regular expression" });
+      return;
+    }
   }
 
   const [existing] = await db.select().from(pipelineConfigsTable).limit(1);
@@ -84,6 +95,7 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
         generatorBot,
         destinationBot,
         batchSize: batchSize ?? 400,
+        lineFilter: lineFilter ?? existing.lineFilter,
       })
       .where(eq(pipelineConfigsTable.id, existing.id))
       .returning();
@@ -96,6 +108,7 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
         generatorBot,
         destinationBot,
         batchSize: batchSize ?? 400,
+        lineFilter: lineFilter ?? "\\b\\d{16,}\\b",
       })
       .returning();
     res.json({ ...created, updatedAt: created.updatedAt.toISOString() });
@@ -113,6 +126,7 @@ router.get("/batches", async (_req, res): Promise<void> => {
       ...b,
       createdAt: b.createdAt.toISOString(),
       sentAt: b.sentAt ? b.sentAt.toISOString() : null,
+      fileUrl: b.fileUrl ?? null,
     })),
   );
 });

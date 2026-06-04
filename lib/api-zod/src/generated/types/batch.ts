@@ -10,6 +10,8 @@ export interface Batch {
   id: number;
   status: string;
   lineCount: number;
+  /** @nullable */
+  fileUrl?: string | null;
   createdAt: string;
   /** @nullable */
   sentAt?: string | null;

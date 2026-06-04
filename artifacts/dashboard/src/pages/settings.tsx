@@ -4,7 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useGetPipelineConfig, useUpdatePipelineConfig } from "@workspace/api-client-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage, FormDescription } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -16,6 +16,7 @@ const configSchema = z.object({
   generatorBot: z.string().min(1, "Generator bot is required"),
   destinationBot: z.string().min(1, "Destination bot is required"),
   batchSize: z.coerce.number().min(10, "Minimum batch size is 10").max(10000, "Maximum batch size is 10000"),
+  lineFilter: z.string().min(1, "Line filter pattern is required"),
 });
 
 export default function Settings() {
@@ -28,7 +29,8 @@ export default function Settings() {
       sourceChannel: "",
       generatorBot: "",
       destinationBot: "",
-      batchSize: 400
+      batchSize: 400,
+      lineFilter: "\\b\\d{16,}\\b",
     }
   });
 
@@ -38,7 +40,8 @@ export default function Settings() {
         sourceChannel: config.sourceChannel,
         generatorBot: config.generatorBot,
         destinationBot: config.destinationBot,
-        batchSize: config.batchSize
+        batchSize: config.batchSize,
+        lineFilter: config.lineFilter,
       });
     }
   }, [config, form]);
@@ -85,7 +88,7 @@ export default function Settings() {
                       <FormItem>
                         <FormLabel className="text-xs uppercase text-muted-foreground">Source Channel</FormLabel>
                         <FormControl>
-                          <Input className="font-mono bg-background/50 rounded-none border-border/50" {...field} data-testid="input-source-channel" />
+                          <Input className="font-mono bg-background/50 rounded-none border-border/50" placeholder="@channel or chat ID" {...field} data-testid="input-source-channel" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -111,7 +114,7 @@ export default function Settings() {
                       <FormItem>
                         <FormLabel className="text-xs uppercase text-muted-foreground">Generator Bot</FormLabel>
                         <FormControl>
-                          <Input className="font-mono bg-background/50 rounded-none border-border/50" {...field} data-testid="input-generator-bot" />
+                          <Input className="font-mono bg-background/50 rounded-none border-border/50" placeholder="@bot_username" {...field} data-testid="input-generator-bot" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -124,17 +127,34 @@ export default function Settings() {
                       <FormItem>
                         <FormLabel className="text-xs uppercase text-muted-foreground">Destination Bot</FormLabel>
                         <FormControl>
-                          <Input className="font-mono bg-background/50 rounded-none border-border/50" {...field} data-testid="input-destination-bot" />
+                          <Input className="font-mono bg-background/50 rounded-none border-border/50" placeholder="@bot_username" {...field} data-testid="input-destination-bot" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
                     )}
                   />
                 </div>
-                
+
+                <FormField
+                  control={form.control}
+                  name="lineFilter"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-xs uppercase text-muted-foreground">Line Filter Pattern</FormLabel>
+                      <FormControl>
+                        <Input className="font-mono bg-background/50 rounded-none border-border/50" placeholder="\b\d{16,}\b" {...field} data-testid="input-line-filter" />
+                      </FormControl>
+                      <FormDescription className="text-xs text-muted-foreground">
+                        {"Regex pattern — lines from the generator bot that match this are captured into the batch. Default: \\b\\d{16,}\\b (16+ digit strings)."}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
                 <div className="flex justify-end pt-4 border-t border-border/20">
-                  <Button 
-                    type="submit" 
+                  <Button
+                    type="submit"
                     className="uppercase tracking-wider font-bold rounded-none"
                     disabled={updateConfig.isPending}
                     data-testid="button-save-config"
