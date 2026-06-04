@@ -483,50 +483,74 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
 
 // ── Extraction ────────────────────────────────────────────────────────────────
 
-async function processExtractedString(
-  extracted: string,
+// Supported separators for the 12-digit retry extraction
+const RETRY_SEPS = ["\\", "|", "/"] as const;
+
+/**
+ * When the 8-digit prefix is already exhausted, derive up to 3 alternative
+ * command arguments using separator-aware 12-digit extraction.
+ *
+ * Rules (per separator type found in the source string):
+ *  1. Take the first 12 digits from the text BEFORE the 1st separator.
+ *  2. Append: sep + segment1 + sep + segment2  (up to 2 segments after sep).
+ *  3. The 3rd separator and everything after it is discarded.
+ *
+ * Examples:
+ *  "1234567898945621354897897\788\78\78"  → "123456789894\788\78"
+ *  "123456456131465465465|82|96|56"       → "123456456131|82|96"
+ *  "123456789894651894651238945612/56/89" → "123456789894/56/89"
+ */
+function extractRetryVariants(source: string): string[] {
+  const variants: string[] = [];
+
+  for (const sep of RETRY_SEPS) {
+    const parts = source.split(sep);
+    if (parts.length < 2) continue; // separator not present in source
+
+    const first12 = (parts[0] ?? "").replace(/\D/g, "").slice(0, 12);
+    if (first12.length < 12) continue; // not enough leading digits
+
+    const seg1 = parts[1] ?? "";
+    const seg2 = parts[2] ?? "";
+
+    let variant = first12 + sep + seg1;
+    if (seg2) variant += sep + seg2;
+
+    variants.push(variant);
+  }
+
+  return variants;
+}
+
+/**
+ * Send a single `/gen <commandArg>` to the gen bot and poll for a valid
+ * response. Handles both "new message" and "edit in place" bot patterns.
+ *
+ * Returns true if lines were captured and appended to the batch.
+ * On timeout or error the prefixKey reservation is rolled back automatically.
+ */
+async function dispatchGenCommand(
+  commandArg: string,
+  prefixKey: string,
   genBot: string,
   lineFilter: string,
   client: TelegramClient,
-): Promise<void> {
-  const prefix = extracted.slice(0, 8);
-  const command = `/gen ${prefix}`;
-
-  const reserved = await db
-    .insert(usedPrefixesTable)
-    .values({ prefix })
-    .onConflictDoNothing({ target: usedPrefixesTable.prefix })
-    .returning();
-
-  if (reserved.length === 0) {
-    await logActivity("skip", `Prefix ${prefix} already used — skipping (no repeats).`);
-    return;
-  }
-
-  lastExtracted = extracted;
-  await logActivity("extract", `Extracted: ${extracted}, sending: ${command}`);
-  pendingStrings++;
+): Promise<boolean> {
+  const command = `/gen ${commandArg}`;
 
   try {
-    // Snapshot the latest message ID in the gen bot conversation BEFORE sending
-    // our command. After sending, we only look at messages with ID > this value
-    // so we don't accidentally capture responses to older commands.
-    // This also naturally handles bots that EDIT their initial "Processing…"
-    // message: the edited message has the same ID as the original but its
-    // content has changed — getMessages() always returns the current text.
+    // Snapshot latest bot message ID so we ignore pre-existing messages
     let lastBotMsgId = 0;
     try {
       const preMsgs = await client.getMessages(genBot, { limit: 1 });
       lastBotMsgId = Number((preMsgs[0] as any)?.id ?? 0);
-    } catch {
-      // ignore — we'll accept any recent message if we can't snapshot
-    }
+    } catch {}
 
-    // 8-second rate-limit guard before each /gen — avoids Telegram ID throttling
+    // Rate-limit guard + send
     await sleep(8_000);
     await client.sendMessage(genBot, { message: command });
 
-    // Give the bot time to send its initial message (the "Processing…" burst)
+    // Wait for bot's initial message before polling
     await sleep(2500);
 
     let captured = false;
@@ -534,16 +558,11 @@ async function processExtractedString(
 
     while (!captured && Date.now() < deadline && pipelineRunning) {
       try {
-        // Fetch the last few messages from the gen bot.
-        // Works for both patterns:
-        //   (a) bot sends a new message with results
-        //   (b) bot sends "Processing…" then EDITS that message with results
-        // In case (b) the edited content is already reflected in getMessages().
         const msgs = await client.getMessages(genBot, { limit: 5 });
 
         for (const msg of msgs) {
           const msgId = Number((msg as any)?.id ?? 0);
-          if (msgId <= lastBotMsgId) continue; // belongs to a previous command
+          if (msgId <= lastBotMsgId) continue;
 
           const text: string = (msg as any)?.text ?? (msg as any)?.message ?? "";
           const matchedLines = text
@@ -553,7 +572,6 @@ async function processExtractedString(
             .filter((line) => line.length > 0);
 
           if (matchedLines.length > 0) {
-            pendingStrings = Math.max(0, pendingStrings - 1);
             await appendLines(matchedLines);
             captured = true;
             break;
@@ -567,23 +585,95 @@ async function processExtractedString(
     }
 
     if (!captured) {
-      pendingStrings = Math.max(0, pendingStrings - 1);
-      // Roll back the prefix reservation so it can be retried later
       await db
         .delete(usedPrefixesTable)
-        .where(eq(usedPrefixesTable.prefix, prefix))
+        .where(eq(usedPrefixesTable.prefix, prefixKey))
         .catch(() => {});
       await logActivity("error", `Gen bot did not respond to ${command} within 30 s`);
       logger.warn({ command }, "Timeout waiting for gen bot response");
     }
+
+    return captured;
   } catch (err) {
-    pendingStrings = Math.max(0, pendingStrings - 1);
     await db
       .delete(usedPrefixesTable)
-      .where(eq(usedPrefixesTable.prefix, prefix))
+      .where(eq(usedPrefixesTable.prefix, prefixKey))
       .catch(() => {});
+    logger.error({ err }, `Error dispatching ${command}`);
+    await logActivity("error", `Error for ${command}: ${String(err)}`);
+    throw err;
+  }
+}
+
+async function processExtractedString(
+  extracted: string,
+  genBot: string,
+  lineFilter: string,
+  client: TelegramClient,
+): Promise<void> {
+  const prefix = extracted.slice(0, 8);
+
+  const reserved = await db
+    .insert(usedPrefixesTable)
+    .values({ prefix })
+    .onConflictDoNothing({ target: usedPrefixesTable.prefix })
+    .returning();
+
+  if (reserved.length === 0) {
+    // ── Retry path: 8-digit prefix exhausted ────────────────────────────────
+    // Derive up to 3 alternatives using 12-digit+separator extraction.
+    // Only applicable when the source string contains \, |, or / separators.
+    // Fresh 8-digit strings (no separators) are unaffected.
+    await logActivity("skip", `Prefix ${prefix} already used — checking retry variants`);
+
+    const variants = extractRetryVariants(extracted);
+
+    if (variants.length === 0) {
+      await logActivity("skip", `No retry variants available for ${extracted}`);
+      return;
+    }
+
+    for (const variant of variants) {
+      const variantReserved = await db
+        .insert(usedPrefixesTable)
+        .values({ prefix: variant })
+        .onConflictDoNothing({ target: usedPrefixesTable.prefix })
+        .returning();
+
+      if (variantReserved.length === 0) continue; // this variant already tried
+
+      lastExtracted = extracted;
+      await logActivity("retry", `Retrying with 12-digit variant: /gen ${variant}`);
+      pendingStrings++;
+
+      try {
+        await dispatchGenCommand(variant, variant, genBot, lineFilter, client);
+      } catch (err) {
+        logger.error({ err }, "Error during retry gen command");
+        await logActivity("error", `Retry error for ${variant}: ${String(err)}`);
+      } finally {
+        pendingStrings = Math.max(0, pendingStrings - 1);
+      }
+
+      return; // one retry attempt per invocation; scanner will revisit later
+    }
+
+    await logActivity("skip", `All retry variants for prefix ${prefix} already exhausted`);
+    return;
+  }
+
+  // ── Normal path: fresh 8-digit prefix ───────────────────────────────────────
+  lastExtracted = extracted;
+  await logActivity("extract", `Extracted: ${extracted}, sending: /gen ${prefix}`);
+  pendingStrings++;
+
+  try {
+    await dispatchGenCommand(prefix, prefix, genBot, lineFilter, client);
+  } catch (err) {
     logger.error({ err }, "Error processing extracted string");
     await logActivity("error", `Error processing ${extracted}: ${String(err)}`);
+  } finally {
+    pendingStrings = Math.max(0, pendingStrings - 1);
   }
 }
 
