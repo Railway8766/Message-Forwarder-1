@@ -644,14 +644,17 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
         .where(eq(batchesTable.id, batchId));
       await logActivity("send", `Batch #${batchId} sent to ${config.destinationBot}`);
 
-      // After every 2 files sent, navigate the bot menu to validate coupons
+      // After every N files sent, wait 5 s then navigate the bot menu
       filesSentSinceNav++;
       if (filesSentSinceNav >= (config.filesPerNav ?? FILES_PER_NAV)) {
         filesSentSinceNav = 0;
         const destBot = config.destinationBot;
-        void navigateBotMenu(destBot).catch((err) =>
-          logger.error({ err }, "Post-send menu navigation failed (non-fatal)"),
-        );
+        void (async () => {
+          await sleep(5000); // give the receiver bot time to process the file
+          await navigateBotMenu(destBot).catch((err) =>
+            logger.error({ err }, "Post-send menu navigation failed (non-fatal)"),
+          );
+        })();
       }
     } finally {
       try {
