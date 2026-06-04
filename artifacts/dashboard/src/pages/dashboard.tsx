@@ -1,13 +1,184 @@
-import { useMemo } from "react";
+import { useMemo, useState, useEffect, useCallback } from "react";
 import { useGetPipelineStatus, getGetPipelineStatusQueryKey, useStartPipeline, useStopPipeline, useClearBuffer, useListActivity, getListActivityQueryKey } from "@workspace/api-client-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Play, Square, Trash2, Activity, Database, Zap, AlertTriangle, Terminal } from "lucide-react";
+import { Play, Square, Trash2, Activity, Database, Zap, Terminal, Clock, ListOrdered, SkipForward, XCircle } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { format } from "date-fns";
+import { Spinner } from "@/components/ui/spinner";
+
+const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
+const apiUrl = (p: string) => `${BASE}/api${p}`;
+
+interface SessionStatus {
+  queueLength: number;
+  queuedBatchIds: number[];
+  sessionStartedAt: number | null;
+  sessionDurationSec: number | null;
+  sessionEndsAt: number | null;
+  remainingSec: number | null;
+  couponsPerSecond: number;
+  sessionCooldownSec: number;
+  filesPerSession: number;
+}
+
+function formatDuration(sec: number): string {
+  if (sec <= 0) return "0s";
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function SessionQueueWidget() {
+  const [status, setStatus] = useState<SessionStatus | null>(null);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const [skipping, setSkipping] = useState(false);
+  const [clearing, setClearing] = useState(false);
+
+  const fetchStatus = useCallback(async () => {
+    try {
+      const r = await fetch(apiUrl("/admin/session-status"));
+      if (r.ok) {
+        const d: SessionStatus = await r.json();
+        setStatus(d);
+        setCountdown(d.remainingSec);
+      }
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => { fetchStatus(); }, [fetchStatus]);
+
+  // Poll every 15s for status refresh
+  useEffect(() => {
+    const interval = setInterval(fetchStatus, 15_000);
+    return () => clearInterval(interval);
+  }, [fetchStatus]);
+
+  // Client-side countdown tick
+  useEffect(() => {
+    if (countdown === null || countdown <= 0) return;
+    const t = setInterval(() => {
+      setCountdown((c) => {
+        if (c === null || c <= 1) {
+          clearInterval(t);
+          fetchStatus(); // refresh when timer hits 0
+          return 0;
+        }
+        return c - 1;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [countdown, fetchStatus]);
+
+  const skip = async () => {
+    setSkipping(true);
+    try {
+      await fetch(apiUrl("/admin/session-skip"), { method: "POST" });
+      await fetchStatus();
+      toast({ title: "Timer skipped", description: "Sending next queued batch now." });
+    } catch { toast({ title: "Skip failed", variant: "destructive" }); }
+    finally { setSkipping(false); }
+  };
+
+  const clearQ = async () => {
+    setClearing(true);
+    try {
+      await fetch(apiUrl("/admin/session-clear-queue"), { method: "POST" });
+      await fetchStatus();
+      toast({ title: "Queue cleared" });
+    } catch { toast({ title: "Clear failed", variant: "destructive" }); }
+    finally { setClearing(false); }
+  };
+
+  const sessionActive = countdown !== null && countdown > 0;
+  const queueLen = status?.queueLength ?? 0;
+
+  return (
+    <Card className="bg-card/50 border-border/50">
+      <CardHeader className="pb-3 border-b border-border/20">
+        <CardTitle className="text-sm uppercase tracking-widest flex items-center gap-2">
+          <Clock className="w-4 h-4 text-primary" /> Send Queue
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="pt-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* Session countdown */}
+          <div className="space-y-1">
+            <p className="text-xs text-muted-foreground uppercase tracking-widest">Next Send In</p>
+            {sessionActive ? (
+              <div className="space-y-2">
+                <p className="text-3xl font-bold font-mono text-primary">
+                  {formatDuration(countdown!)}
+                </p>
+                <div className="w-full bg-muted/30 h-1">
+                  <div
+                    className="bg-primary h-1 transition-all duration-1000"
+                    style={{
+                      width: status?.sessionDurationSec
+                        ? `${Math.max(0, Math.min(100, ((status.sessionDurationSec - (countdown ?? 0)) / status.sessionDurationSec) * 100))}%`
+                        : "0%"
+                    }}
+                  />
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Est. total: {status?.sessionDurationSec ? formatDuration(status.sessionDurationSec) : "—"}
+                </p>
+              </div>
+            ) : (
+              <p className="text-2xl font-bold font-mono text-muted-foreground">
+                {queueLen > 0 ? "Sending…" : "Idle"}
+              </p>
+            )}
+          </div>
+
+          {/* Queue depth */}
+          <div className="space-y-1">
+            <p className="text-xs text-muted-foreground uppercase tracking-widest">Queued Batches</p>
+            <div className="flex items-end gap-2">
+              <span className="text-3xl font-bold font-mono">{queueLen}</span>
+              <ListOrdered className="w-5 h-5 text-primary/30 mb-1" />
+            </div>
+            {status && (
+              <p className="text-xs text-muted-foreground">
+                {status.filesPerSession} file(s) per session ·{" "}
+                {status.couponsPerSecond}/s · {status.sessionCooldownSec}s cooldown
+              </p>
+            )}
+          </div>
+
+          {/* Actions */}
+          <div className="flex flex-col gap-2 justify-center">
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-xs rounded-none uppercase tracking-wider"
+              onClick={skip}
+              disabled={skipping || (!sessionActive && queueLen === 0)}
+            >
+              {skipping ? <Spinner className="mr-1.5" /> : <SkipForward className="w-3 h-3 mr-1.5" />}
+              Send Next Now
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-xs rounded-none text-muted-foreground hover:text-destructive"
+              onClick={clearQ}
+              disabled={clearing || queueLen === 0}
+            >
+              {clearing ? <Spinner className="mr-1.5" /> : <XCircle className="w-3 h-3 mr-1.5" />}
+              Clear Queue ({queueLen})
+            </Button>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
 
 export default function Dashboard() {
   const { data: status } = useGetPipelineStatus({ query: { refetchInterval: 3000, queryKey: getGetPipelineStatusQueryKey() } });
@@ -45,6 +216,8 @@ export default function Dashboard() {
       case "extract": return "text-blue-400";
       case "generate": return "text-green-400";
       case "batch_complete": return "text-yellow-400";
+      case "session": return "text-purple-400";
+      case "queue": return "text-cyan-400";
       case "error": return "text-red-400";
       default: return "text-muted-foreground";
     }
@@ -151,6 +324,9 @@ export default function Dashboard() {
           <Progress value={progressPercent} className="h-2 rounded-none bg-muted/30" data-testid="progress-batch" />
         </CardContent>
       </Card>
+
+      {/* Session queue widget */}
+      <SessionQueueWidget />
 
       <Card className="bg-[#05090c] border-border/30 overflow-hidden">
         <CardHeader className="border-b border-border/20 bg-card/30">

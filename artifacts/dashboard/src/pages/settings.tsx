@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/hooks/use-toast";
-import { Settings2, Save, Plus, Trash2, Radio, AlertTriangle, GitBranch, ChevronRight, RefreshCw, Play, RotateCcw } from "lucide-react";
+import { Settings2, Save, Plus, Trash2, Radio, AlertTriangle, GitBranch, ChevronRight, RefreshCw, Play, RotateCcw, Clock, Info } from "lucide-react";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
 const apiUrl = (path: string) => `${BASE}/api${path}`;
@@ -44,6 +44,171 @@ interface NavConfig {
 interface ScannedButton {
   text: string;
   index: number;
+}
+
+// ── Session Queue Config card ──────────────────────────────────────────────────
+
+function SessionQueueConfig() {
+  const [couponsPerSecond, setCouponsPerSecond] = useState(1.0);
+  const [sessionCooldownSec, setSessionCooldownSec] = useState(120);
+  const [loaded, setLoaded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [batchSizeHint, setBatchSizeHint] = useState(500);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await fetch(apiUrl("/admin/session-status"));
+      if (r.ok) {
+        const d = await r.json();
+        setCouponsPerSecond(d.couponsPerSecond ?? 1.0);
+        setSessionCooldownSec(d.sessionCooldownSec ?? 120);
+      }
+    } catch { /* ignore */ }
+    try {
+      const r2 = await fetch(apiUrl("/pipeline/config"));
+      if (r2.ok) {
+        const c = await r2.json();
+        setBatchSizeHint(c.batchSize ?? 500);
+      }
+    } catch { /* ignore */ }
+    setLoaded(true);
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const r = await fetch(apiUrl("/admin/session-config"), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ couponsPerSecond, sessionCooldownSec }),
+      });
+      if (!r.ok) throw new Error("Save failed");
+      toast({ title: "Session settings saved" });
+    } catch (e) {
+      toast({ title: "Save failed", description: String(e), variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Estimate session duration based on current values
+  const checkSec = Math.ceil(batchSizeHint / Math.max(0.01, couponsPerSecond));
+  const totalSec = checkSec + sessionCooldownSec;
+  const fmtDur = (s: number) => {
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    if (h > 0) return `${h}h ${m}m ${rem}s`;
+    if (m > 0) return `${m}m ${rem}s`;
+    return `${rem}s`;
+  };
+
+  return (
+    <Card className="bg-card/50 border-border/50">
+      <CardHeader className="border-b border-border/20 bg-muted/10">
+        <div className="flex items-center gap-2">
+          <Clock className="w-4 h-4 text-primary" />
+          <CardTitle className="uppercase text-sm tracking-widest">Session Queue Timing</CardTitle>
+        </div>
+        <CardDescription className="text-xs">
+          Controls how long the pipeline waits between sending file batches to the receiver bot.
+          After each send, it waits for the coupon check to complete (estimated from batch size ÷ speed),
+          then adds a cooldown before sending the next queued batch.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="pt-5 space-y-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="space-y-2">
+            <label className="text-xs uppercase text-muted-foreground tracking-wider block">
+              Coupon Check Speed
+            </label>
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                min={0.1}
+                step={0.1}
+                value={couponsPerSecond}
+                onChange={(e) => setCouponsPerSecond(parseFloat(e.target.value) || 1)}
+                className="w-28 font-mono bg-background/50 rounded-none border-border/50"
+                disabled={!loaded}
+              />
+              <span className="text-xs text-muted-foreground">coupons / second</span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              How fast the receiver bot processes each coupon line.
+              At {couponsPerSecond}/s, {batchSizeHint} lines takes ~{fmtDur(checkSec)}.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <label className="text-xs uppercase text-muted-foreground tracking-wider block">
+              Cooldown After Session
+            </label>
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                min={0}
+                step={10}
+                value={sessionCooldownSec}
+                onChange={(e) => setSessionCooldownSec(parseInt(e.target.value) || 0)}
+                className="w-28 font-mono bg-background/50 rounded-none border-border/50"
+                disabled={!loaded}
+              />
+              <span className="text-xs text-muted-foreground">seconds</span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Extra wait after the estimated check time before the next batch sends.
+              Default 120 s (2 min).
+            </p>
+          </div>
+        </div>
+
+        {/* Estimation summary */}
+        <div className="bg-muted/10 border border-border/30 px-4 py-3 flex items-start gap-3">
+          <Info className="w-4 h-4 text-primary mt-0.5 shrink-0" />
+          <div className="space-y-1 text-xs text-muted-foreground">
+            <p>
+              With current settings and a batch size of{" "}
+              <span className="text-foreground font-mono">{batchSizeHint}</span> lines:
+            </p>
+            <ul className="list-disc list-inside space-y-0.5 pl-1">
+              <li>
+                Check time:{" "}
+                <span className="text-foreground font-mono">{batchSizeHint} ÷ {couponsPerSecond}/s = {fmtDur(checkSec)}</span>
+              </li>
+              <li>
+                Cooldown:{" "}
+                <span className="text-foreground font-mono">{fmtDur(sessionCooldownSec)}</span>
+              </li>
+              <li>
+                Total session gap:{" "}
+                <span className="text-foreground font-mono font-semibold">{fmtDur(totalSec)}</span>{" "}
+                between batches
+              </li>
+            </ul>
+            <p className="pt-1 text-muted-foreground/70">
+              The pipeline continues accumulating new coupons while the timer counts down —
+              nothing is blocked.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex justify-end pt-1">
+          <Button
+            size="sm"
+            className="uppercase tracking-wider font-bold rounded-none"
+            onClick={save}
+            disabled={saving || !loaded}
+          >
+            {saving ? <Spinner className="mr-2" /> : <Save className="w-3 h-3 mr-2" />}
+            Save Timing
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
 }
 
 // ── Bot Menu Navigator card ────────────────────────────────────────────────────
@@ -737,6 +902,9 @@ export default function Settings() {
           )}
         </CardContent>
       </Card>
+
+      {/* Session Queue Timing */}
+      <SessionQueueConfig />
 
       {/* Bot Menu Navigator */}
       <BotMenuNavigator />

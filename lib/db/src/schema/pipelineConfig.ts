@@ -1,4 +1,4 @@
-import { pgTable, text, serial, timestamp, integer } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, timestamp, integer, real, bigint } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
@@ -12,6 +12,12 @@ export const pipelineConfigsTable = pgTable("pipeline_configs", {
   navClickPath: text("nav_click_path").notNull().default("[0,1,0,3,0]"),
   navPathLabels: text("nav_path_labels").notNull().default('["STRIKE — Check Cards","Other Gates","Stripe","User SK Tools","SK $1 + Refund"]'),
   filesPerNav: integer("files_per_nav").notNull().default(2),
+  // Session queue settings
+  couponsPerSecond: real("coupons_per_second").notNull().default(1.0),
+  sessionCooldownSec: integer("session_cooldown_sec").notNull().default(120),
+  pendingBatchQueue: text("pending_batch_queue").notNull().default("[]"),
+  sessionStartedAt: bigint("session_started_at", { mode: "number" }),
+  sessionDurationSec: integer("session_duration_sec").notNull().default(0),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 

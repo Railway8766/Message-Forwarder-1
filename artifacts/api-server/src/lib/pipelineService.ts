@@ -167,9 +167,157 @@ let lastActivity: string | null = null;
 let lastExtracted: string | null = null;
 
 // Per-channel historical scan cursors (in-memory, resets on pipeline restart).
-// Value = the oldest message ID from the last scan; used as offsetId on next
-// cycle to advance further back through history.
 const channelScanCursors = new Map<string, number>();
+
+// ── Session Queue State ────────────────────────────────────────────────────────
+// Queued batchIds waiting to be sent when the current session timer allows.
+let sendQueue: number[] = [];
+let sessionStartedAtMs: number | null = null;
+let sessionDurationMs: number = 0;
+let sessionSchedulerHandle: ReturnType<typeof setInterval> | null = null;
+
+async function persistQueueState(): Promise<void> {
+  try {
+    const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+    if (config) {
+      await db
+        .update(pipelineConfigsTable)
+        .set({
+          pendingBatchQueue: JSON.stringify(sendQueue),
+          sessionStartedAt: sessionStartedAtMs,
+          sessionDurationSec: Math.ceil(sessionDurationMs / 1000),
+        })
+        .where(eq(pipelineConfigsTable.id, config.id));
+    }
+  } catch { /* non-fatal */ }
+}
+
+async function drainQueue(): Promise<void> {
+  if (sendQueue.length === 0) return;
+  try {
+    const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+    const filesPerSession = config?.filesPerNav ?? FILES_PER_NAV;
+    const batchSize = config?.batchSize ?? 500;
+    const couponsPerSec = Math.max(0.01, config?.couponsPerSecond ?? 1.0);
+    const cooldown = config?.sessionCooldownSec ?? 120;
+
+    // Dequeue up to filesPerSession batches
+    const toSend = sendQueue.splice(0, filesPerSession);
+    await persistQueueState();
+
+    for (const batchId of toSend) {
+      await sendBatchToDestination(batchId).catch((err) =>
+        logger.error({ err, batchId }, "Queue batch send failed"),
+      );
+    }
+
+    // Compute session duration: coupons to check / speed + cooldown
+    const totalCoupons = toSend.length * batchSize;
+    const checkSec = Math.ceil(totalCoupons / couponsPerSec);
+    const totalSec = checkSec + cooldown;
+
+    sessionStartedAtMs = Date.now();
+    sessionDurationMs = totalSec * 1000;
+    await persistQueueState();
+
+    await logActivity(
+      "session",
+      `Session started: ${toSend.length} file(s) sent. ` +
+      `Est. ${checkSec}s check + ${cooldown}s cooldown = ${totalSec}s until next send. ` +
+      `Queue: ${sendQueue.length} remaining.`,
+    );
+  } catch (err) {
+    logger.error({ err }, "drainQueue failed");
+  }
+}
+
+async function enqueueBatch(batchId: number): Promise<void> {
+  sendQueue.push(batchId);
+  await persistQueueState();
+  await logActivity("queue", `Batch #${batchId} queued. Queue depth: ${sendQueue.length}. Session: ${sessionStartedAtMs ? "active" : "idle"}.`);
+
+  // If no active session, send immediately
+  if (sessionStartedAtMs === null) {
+    await drainQueue();
+  }
+}
+
+function startSessionScheduler(): void {
+  if (sessionSchedulerHandle) return;
+  sessionSchedulerHandle = setInterval(async () => {
+    if (sessionStartedAtMs === null) {
+      if (sendQueue.length > 0) await drainQueue();
+      return;
+    }
+    const elapsed = Date.now() - sessionStartedAtMs;
+    if (elapsed >= sessionDurationMs) {
+      // Session timer expired — clear and drain
+      sessionStartedAtMs = null;
+      sessionDurationMs = 0;
+      await persistQueueState();
+      await logActivity("session", "Session timer expired. Processing next queued batch.");
+      if (sendQueue.length > 0) await drainQueue();
+    }
+  }, 10_000);
+}
+
+export interface SessionQueueStatus {
+  queueLength: number;
+  queuedBatchIds: number[];
+  sessionStartedAt: number | null;
+  sessionDurationSec: number | null;
+  sessionEndsAt: number | null;
+  remainingSec: number | null;
+  couponsPerSecond: number;
+  sessionCooldownSec: number;
+  filesPerSession: number;
+}
+
+export async function getSessionQueueStatus(): Promise<SessionQueueStatus> {
+  const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+  const remainingSec = sessionStartedAtMs !== null
+    ? Math.max(0, Math.ceil((sessionStartedAtMs + sessionDurationMs - Date.now()) / 1000))
+    : null;
+  return {
+    queueLength: sendQueue.length,
+    queuedBatchIds: [...sendQueue],
+    sessionStartedAt: sessionStartedAtMs,
+    sessionDurationSec: sessionDurationMs > 0 ? Math.ceil(sessionDurationMs / 1000) : null,
+    sessionEndsAt: sessionStartedAtMs !== null ? sessionStartedAtMs + sessionDurationMs : null,
+    remainingSec,
+    couponsPerSecond: config?.couponsPerSecond ?? 1.0,
+    sessionCooldownSec: config?.sessionCooldownSec ?? 120,
+    filesPerSession: config?.filesPerNav ?? FILES_PER_NAV,
+  };
+}
+
+export async function skipSessionTimer(): Promise<void> {
+  sessionStartedAtMs = null;
+  sessionDurationMs = 0;
+  await persistQueueState();
+  await logActivity("session", "Session timer skipped manually.");
+  if (sendQueue.length > 0) await drainQueue();
+}
+
+export async function clearSessionQueue(): Promise<void> {
+  sendQueue = [];
+  sessionStartedAtMs = null;
+  sessionDurationMs = 0;
+  await persistQueueState();
+  await logActivity("session", "Send queue cleared manually.");
+}
+
+export async function updateSessionConfig(couponsPerSecond: number, sessionCooldownSec: number): Promise<void> {
+  const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+  if (config) {
+    await db
+      .update(pipelineConfigsTable)
+      .set({ couponsPerSecond, sessionCooldownSec })
+      .where(eq(pipelineConfigsTable.id, config.id));
+  } else {
+    await db.insert(pipelineConfigsTable).values({ couponsPerSecond, sessionCooldownSec });
+  }
+}
 
 // Serializes all batch mutations (append / shuffle / finalize) so they never
 // interleave. The whole pipeline runs in a single Node process, so a
@@ -401,27 +549,9 @@ async function appendLines(lines: string[]): Promise<void> {
   });
 
   if (finishedBatchId !== null) {
-    await dispatchBatch(finishedBatchId).catch((err) => {
-      logger.error({ err, batchId: finishedBatchId }, "Auto batch send failed");
+    await enqueueBatch(finishedBatchId).catch((err) => {
+      logger.error({ err, batchId: finishedBatchId }, "Auto batch enqueue failed");
     });
-  }
-}
-
-async function dispatchBatch(batchId: number): Promise<void> {
-  try {
-    await sendBatchToDestination(batchId);
-  } catch (err) {
-    await db
-      .update(batchesTable)
-      .set({ status: "ready" })
-      .where(
-        and(
-          eq(batchesTable.id, batchId),
-          eq(batchesTable.status, "sending"),
-        ),
-      )
-      .catch(() => {});
-    throw err;
   }
 }
 
@@ -447,7 +577,7 @@ export async function manualSendBatch(batchId: number): Promise<void> {
       .where(eq(batchesTable.id, batchId));
   });
 
-  await dispatchBatch(batchId);
+  await sendBatchToDestination(batchId);
 }
 
 async function shuffleBatchLinesRaw(batchId: number): Promise<void> {
@@ -1166,7 +1296,27 @@ export async function startPipeline(): Promise<void> {
   }
 
   batchTarget = config.batchSize;
-  channelScanCursors.clear(); // fresh scan from newest on each pipeline start
+  channelScanCursors.clear();
+
+  // Restore queue + session state from DB on startup
+  try {
+    sendQueue = JSON.parse(config.pendingBatchQueue ?? "[]");
+  } catch { sendQueue = []; }
+  if (config.sessionStartedAt && config.sessionDurationSec) {
+    const endMs = config.sessionStartedAt + config.sessionDurationSec * 1000;
+    if (endMs > Date.now()) {
+      sessionStartedAtMs = config.sessionStartedAt;
+      sessionDurationMs = config.sessionDurationSec * 1000;
+    } else {
+      // Timer already expired — clear it so drainQueue fires immediately
+      sessionStartedAtMs = null;
+      sessionDurationMs = 0;
+    }
+  } else {
+    sessionStartedAtMs = null;
+    sessionDurationMs = 0;
+  }
+  startSessionScheduler();
 
   // Remove any junk lines (non-number content) from in_progress batches
   // before connecting, so the batch counter starts from a clean state.
@@ -1247,6 +1397,11 @@ export async function stopPipeline(): Promise<void> {
   pipelineRunning = false;
   pendingStrings = 0;
   channelScanCursors.clear();
+
+  if (sessionSchedulerHandle) {
+    clearInterval(sessionSchedulerHandle);
+    sessionSchedulerHandle = null;
+  }
 
   if (monitorClient) {
     try {

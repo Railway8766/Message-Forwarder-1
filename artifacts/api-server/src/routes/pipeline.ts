@@ -18,6 +18,10 @@ import {
   manualSendBatch,
   navigateBotMenu,
   scanBotMenu,
+  getSessionQueueStatus,
+  skipSessionTimer,
+  clearSessionQueue,
+  updateSessionConfig,
 } from "../lib/pipelineService.js";
 
 const router: IRouter = Router();
@@ -405,6 +409,49 @@ router.post("/admin/nav-scan", async (req, res): Promise<void> => {
     const { path = [] } = req.body as { path?: number[] };
     const result = await scanBotMenu(path);
     res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+router.get("/admin/session-status", async (_req, res): Promise<void> => {
+  try {
+    const status = await getSessionQueueStatus();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+router.put("/admin/session-config", async (req, res): Promise<void> => {
+  const { couponsPerSecond, sessionCooldownSec } = req.body as {
+    couponsPerSecond?: number;
+    sessionCooldownSec?: number;
+  };
+  try {
+    await updateSessionConfig(
+      Math.max(0.01, couponsPerSecond ?? 1.0),
+      Math.max(0, sessionCooldownSec ?? 120),
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+router.post("/admin/session-skip", async (_req, res): Promise<void> => {
+  try {
+    await skipSessionTimer();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+router.post("/admin/session-clear-queue", async (_req, res): Promise<void> => {
+  try {
+    await clearSessionQueue();
+    res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
