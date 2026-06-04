@@ -1,4 +1,4 @@
-import { TelegramClient } from "telegram";
+import { TelegramClient, Api } from "telegram";
 import { StringSession } from "telegram/sessions/index.js";
 import { NewMessage, NewMessageEvent } from "telegram/events/index.js";
 import { CustomFile } from "telegram/client/uploads.js";
@@ -157,6 +157,8 @@ const pendingAuthSessions = new Map<string, PendingAuth>();
 
 let monitorClient: TelegramClient | null = null;
 let pipelineRunning = false;
+let filesSentSinceNav = 0;
+const FILES_PER_NAV = 2;
 let currentBatchId: number | null = null;
 let lineCount = 0;
 let batchTarget = 400;
@@ -511,6 +513,16 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
         .set({ status: "sent", sentAt: new Date(), fileUrl: `tg:${fileName}` })
         .where(eq(batchesTable.id, batchId));
       await logActivity("send", `Batch #${batchId} sent to ${config.destinationBot}`);
+
+      // After every 2 files sent, navigate the bot menu to validate coupons
+      filesSentSinceNav++;
+      if (filesSentSinceNav >= FILES_PER_NAV) {
+        filesSentSinceNav = 0;
+        const destBot = config.destinationBot;
+        void navigateBotMenu(destBot).catch((err) =>
+          logger.error({ err }, "Post-send menu navigation failed (non-fatal)"),
+        );
+      }
     } finally {
       try {
         await client.disconnect();
@@ -525,6 +537,166 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
     logger.error({ err }, `Failed to send batch ${batchId}`);
     await logActivity("error", `Failed to send batch #${batchId}: ${String(err)}`);
     throw err;
+  }
+}
+
+// ── Bot menu navigation ────────────────────────────────────────────────────────
+// Sequence (run once after every 2 files sent to destination bot):
+//   /start → click STRIKE (1st) → click OTHER GATES (2nd) →
+//   click 1st option → click USER SK TOOLS (4th of 5) → click 1st of 2 → done
+
+/** Flatten all buttons from raw replyMarkup (works for both inline and reply keyboards). */
+function flattenMarkupButtons(markup: any): any[] {
+  const rows: any[] = markup?.rows ?? [];
+  return rows.flatMap((row: any) => row.buttons ?? []);
+}
+
+/**
+ * Wait for the bot to respond — either a genuinely new incoming message,
+ * or the reference message being edited (inline keyboard update in-place).
+ */
+async function waitForBotResponse(
+  client: TelegramClient,
+  peer: string,
+  refId: number,
+  refEditDate: number,
+  timeoutMs = 20_000,
+): Promise<any> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const msgs = await client.getMessages(peer, { limit: 10 });
+    const incoming = msgs.filter((m: any) => !m.out);
+    if (incoming.length > 0) {
+      const latest = incoming[0];
+      const latestId = Number(latest.id);
+      const latestEdit = (latest as any).editDate ?? 0;
+      // New message arrived
+      if (latestId > refId) return latest;
+      // Same message was edited (inline keyboard updated in-place)
+      if (latestId === refId && latestEdit > refEditDate) return latest;
+    }
+    await sleep(1_500);
+  }
+  throw new Error(`Timed out waiting for bot response (refId=${refId})`);
+}
+
+/**
+ * Click a button by flat index from the message's replyMarkup.
+ * Uses GetBotCallbackAnswer for inline callback buttons,
+ * sendMessage for reply-keyboard text buttons.
+ */
+async function clickButton(
+  client: TelegramClient,
+  peer: string,
+  msg: any,
+  flatIndex: number,
+  stepLabel: string,
+): Promise<void> {
+  const markup = (msg as any).replyMarkup;
+  if (!markup) throw new Error(`[${stepLabel}] No keyboard on message id=${msg.id}`);
+
+  const isInline = (markup.className ?? "") === "ReplyInlineMarkup";
+  const flat = flattenMarkupButtons(markup);
+
+  logger.info(
+    {
+      step: stepLabel,
+      type: isInline ? "inline" : "reply",
+      buttons: flat.map((b: any) => b.text),
+      clicking: flatIndex,
+    },
+    "Nav step",
+  );
+
+  const btn = flat[flatIndex];
+  if (!btn)
+    throw new Error(
+      `[${stepLabel}] Button ${flatIndex} out of range (${flat.length} total)`,
+    );
+
+  if (isInline && btn.data) {
+    // Inline callback button → send callback query directly (avoids GramJS btn.click() bug)
+    const inputPeer = await client.getInputEntity(peer);
+    await client.invoke(
+      new Api.messages.GetBotCallbackAnswer({
+        peer: inputPeer,
+        msgId: Number(msg.id),
+        data: btn.data,
+      }),
+    );
+    logger.info({ step: stepLabel, text: btn.text }, "Button clicked (inline callback)");
+  } else {
+    // Reply keyboard → send text
+    await client.sendMessage(peer, { message: btn.text });
+    logger.info({ step: stepLabel, text: btn.text }, "Button clicked (reply text)");
+  }
+}
+
+export async function navigateBotMenu(destinationBot?: string): Promise<void> {
+  const [session] = await db
+    .select()
+    .from(telegramSessionsTable)
+    .orderBy(desc(telegramSessionsTable.id))
+    .limit(1);
+  if (!session) throw new Error("Not logged in to Telegram");
+
+  const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+  const peer = destinationBot ?? config?.destinationBot;
+  if (!peer) throw new Error("Destination bot not configured");
+
+  const { apiId, apiHash } = getApiCredentials();
+  const plainSession = decryptSession(session.sessionString);
+  const client = new TelegramClient(new StringSession(plainSession), apiId, apiHash, {
+    connectionRetries: 3,
+  });
+
+  try {
+    await client.connect();
+    await logActivity("send", `Menu navigation started on ${peer}`);
+
+    // Step 0: snapshot latest incoming msg before /start so we can detect the response
+    const preMsgs = await client.getMessages(peer, { limit: 5 });
+    const preBot = preMsgs.filter((m: any) => !m.out)[0];
+    const preId = preBot ? Number((preBot as any).id) : 0;
+    const preEdit = preBot ? ((preBot as any).editDate ?? 0) : 0;
+
+    // Step 1: /start
+    await client.sendMessage(peer, { message: "/start" });
+    logger.info({ peer }, "Sent /start");
+
+    // Step 2: STRIKE — 1st button (flat index 0)
+    const msg1 = await waitForBotResponse(client, peer, preId, preEdit);
+    await clickButton(client, peer, msg1, 0, "STRIKE");
+    await sleep(2_000);
+
+    // Step 3: OTHER GATES — 2nd button (flat index 1)
+    const msg2 = await waitForBotResponse(client, peer, Number(msg1.id), (msg1 as any).editDate ?? 0);
+    await clickButton(client, peer, msg2, 1, "OTHER GATES");
+    await sleep(2_000);
+
+    // Step 4: 1st option of next menu
+    const msg3 = await waitForBotResponse(client, peer, Number(msg2.id), (msg2 as any).editDate ?? 0);
+    await clickButton(client, peer, msg3, 0, "1st option");
+    await sleep(2_000);
+
+    // Step 5: USER SK TOOLS — 4th button (flat index 3) of 5
+    const msg4 = await waitForBotResponse(client, peer, Number(msg3.id), (msg3 as any).editDate ?? 0);
+    await clickButton(client, peer, msg4, 3, "USER SK TOOLS");
+    await sleep(2_000);
+
+    // Step 6: 1st of 2 buttons — done
+    const msg5 = await waitForBotResponse(client, peer, Number(msg4.id), (msg4 as any).editDate ?? 0);
+    await clickButton(client, peer, msg5, 0, "final 1st");
+    await sleep(1_000);
+
+    await logActivity("send", `Menu navigation completed on ${peer} — coupons validated`);
+    logger.info({ peer }, "Bot menu navigation completed successfully");
+  } finally {
+    try {
+      await client.disconnect();
+    } catch {
+      // ignore
+    }
   }
 }
 

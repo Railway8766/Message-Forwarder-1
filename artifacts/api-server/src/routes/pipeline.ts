@@ -16,6 +16,7 @@ import {
   getPipelineStatus,
   clearBuffer,
   manualSendBatch,
+  navigateBotMenu,
 } from "../lib/pipelineService.js";
 
 const router: IRouter = Router();
@@ -352,6 +353,15 @@ router.get("/activity", async (req, res): Promise<void> => {
       createdAt: e.createdAt.toISOString(),
     })),
   );
+});
+
+router.post("/admin/nav-menu", async (_req, res): Promise<void> => {
+  try {
+    await navigateBotMenu();
+    res.json({ ok: true, message: "Menu navigation completed" });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
 });
 
 router.post("/admin/reset-all", async (_req, res): Promise<void> => {
