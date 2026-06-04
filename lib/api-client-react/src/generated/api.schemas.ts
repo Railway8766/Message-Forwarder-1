@@ -122,3 +122,7 @@ export type ListActivityParams = {
 limit?: number;
 };
 
+export type ResetAllData200 = {
+  ok: boolean;
+};
+

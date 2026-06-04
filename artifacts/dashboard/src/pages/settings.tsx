@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   useGetPipelineConfig,
   useUpdatePipelineConfig,
@@ -10,6 +10,7 @@ import {
   useAddSourceChannel,
   useDeleteSourceChannel,
   getListSourceChannelsQueryKey,
+  resetAllData,
 } from "@workspace/api-client-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage, FormDescription } from "@/components/ui/form";
@@ -17,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/hooks/use-toast";
-import { Settings2, Save, Plus, Trash2, Radio } from "lucide-react";
+import { Settings2, Save, Plus, Trash2, Radio, AlertTriangle } from "lucide-react";
 
 const configSchema = z.object({
   generatorBot: z.string().min(1, "Generator bot is required"),
@@ -41,6 +42,19 @@ export default function Settings() {
   const deleteChannel = useDeleteSourceChannel();
 
   const [addingChannel, setAddingChannel] = useState(false);
+  const [resetConfirm, setResetConfirm] = useState(false);
+
+  const resetAll = useMutation({
+    mutationFn: () => resetAllData(),
+    onSuccess: () => {
+      setResetConfirm(false);
+      queryClient.invalidateQueries();
+      toast({ title: "DB reset", description: "All batches, prefixes, activity and history cleared." });
+    },
+    onError: () => {
+      toast({ title: "Reset failed", variant: "destructive" });
+    },
+  });
 
   const form = useForm<z.infer<typeof configSchema>>({
     resolver: zodResolver(configSchema),
@@ -360,6 +374,51 @@ export default function Settings() {
                 </div>
               </form>
             </Form>
+          )}
+        </CardContent>
+      </Card>
+      {/* ── Danger Zone ── */}
+      <Card className="rounded-none border border-destructive/40 bg-destructive/5">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm uppercase tracking-wider flex items-center gap-2 text-destructive">
+            <AlertTriangle className="w-4 h-4" />
+            Danger Zone
+          </CardTitle>
+          <CardDescription className="text-xs text-muted-foreground">
+            Permanently wipes all batches, lines, used prefixes, processed message history, and activity log.
+            Pipeline config and source channels are kept.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {!resetConfirm ? (
+            <Button
+              variant="destructive"
+              className="uppercase tracking-wider font-bold rounded-none"
+              onClick={() => setResetConfirm(true)}
+            >
+              <AlertTriangle className="w-4 h-4 mr-2" />
+              Reset All DB Data
+            </Button>
+          ) : (
+            <div className="flex items-center gap-3">
+              <span className="text-sm text-destructive font-semibold">Are you sure? This cannot be undone.</span>
+              <Button
+                variant="destructive"
+                className="uppercase tracking-wider font-bold rounded-none"
+                disabled={resetAll.isPending}
+                onClick={() => resetAll.mutate()}
+              >
+                {resetAll.isPending ? <Spinner className="mr-2" /> : null}
+                Yes, Reset Everything
+              </Button>
+              <Button
+                variant="outline"
+                className="uppercase tracking-wider rounded-none"
+                onClick={() => setResetConfirm(false)}
+              >
+                Cancel
+              </Button>
+            </div>
           )}
         </CardContent>
       </Card>

@@ -280,3 +280,11 @@ export const ListActivityResponseItem = zod.object({
 export const ListActivityResponse = zod.array(ListActivityResponseItem)
 
 
+/**
+ * @summary Wipe all pipeline data (batches, lines, prefixes, activity, processed messages)
+ */
+export const ResetAllDataResponse = zod.object({
+  "ok": zod.boolean()
+})
+
+

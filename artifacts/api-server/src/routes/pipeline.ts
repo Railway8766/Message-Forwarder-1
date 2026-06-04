@@ -8,6 +8,7 @@ import {
   activityLogTable,
   sourceChannelsTable,
   usedPrefixesTable,
+  processedMessagesTable,
 } from "@workspace/db";
 import {
   startPipeline,
@@ -351,6 +352,17 @@ router.get("/activity", async (req, res): Promise<void> => {
       createdAt: e.createdAt.toISOString(),
     })),
   );
+});
+
+router.post("/admin/reset-all", async (_req, res): Promise<void> => {
+  await db.transaction(async (tx) => {
+    await tx.delete(batchLinesTable);
+    await tx.delete(batchesTable);
+    await tx.delete(usedPrefixesTable);
+    await tx.delete(processedMessagesTable);
+    await tx.delete(activityLogTable);
+  });
+  res.json({ ok: true });
 });
 
 export default router;

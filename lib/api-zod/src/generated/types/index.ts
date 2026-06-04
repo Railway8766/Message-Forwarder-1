@@ -20,6 +20,7 @@ export * from './phoneInput';
 export * from './pipelineConfig';
 export * from './pipelineConfigInput';
 export * from './pipelineStatus';
+export * from './resetAllData200';
 export * from './resetBatchPrefixes200';
 export * from './sourceChannel';
 export * from './sourceChannelInput';

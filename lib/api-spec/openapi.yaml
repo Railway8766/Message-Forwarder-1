@@ -420,6 +420,23 @@ paths:
                 items:
                   $ref: "#/components/schemas/ActivityEntry"
 
+  /admin/reset-all:
+    post:
+      operationId: resetAllData
+      summary: Wipe all pipeline data (batches, lines, prefixes, activity, processed messages)
+      tags: [pipeline]
+      responses:
+        "200":
+          description: All data wiped
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+
 components:
   schemas:
     HealthStatus:
