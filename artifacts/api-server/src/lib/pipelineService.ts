@@ -69,13 +69,60 @@ function cleanLine(line: string): string {
     .replace(/[^\d+\-]+$/, "");  // remove trailing non-digit/non-sign chars
 }
 
-function shuffle<T>(arr: T[]): T[] {
+function fisherYates<T>(arr: T[]): T[] {
   const out = [...arr];
   for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [out[i], out[j]] = [out[j]!, out[i]!];
   }
   return out;
+}
+
+/**
+ * Spread-shuffle: groups lines by their leading 8-digit prefix, shuffles
+ * within each group, then interleaves groups using a greedy "most remaining
+ * first" algorithm so no two consecutive lines share the same prefix.
+ *
+ * Falls back to placing a duplicate-prefix line only when unavoidable
+ * (i.e. one prefix dominates more than half the batch).
+ */
+function shuffleAndSpread(lines: string[]): string[] {
+  // Group by first 8 consecutive digits (the /gen prefix key)
+  type Bucket = { key: string; items: string[] };
+  const map = new Map<string, string[]>();
+  for (const line of lines) {
+    const key = line.match(/^(\d{8})/)?.[1] ?? "__other__";
+    if (!map.has(key)) map.set(key, []);
+    map.get(key)!.push(line);
+  }
+
+  // Shuffle within each bucket so line order within a prefix is random
+  const buckets: Bucket[] = [...map.entries()].map(([key, items]) => ({
+    key,
+    items: fisherYates(items),
+  }));
+
+  // Greedy interleave: always pick the largest bucket whose key ≠ lastKey
+  const result: string[] = [];
+  let lastKey = "";
+
+  while (buckets.some((b) => b.items.length > 0)) {
+    // Sort descending by remaining count
+    buckets.sort((a, b) => b.items.length - a.items.length);
+
+    // Prefer a bucket with a different key; fall back to any non-empty bucket
+    const idx =
+      buckets.findIndex((b) => b.items.length > 0 && b.key !== lastKey) !== -1
+        ? buckets.findIndex((b) => b.items.length > 0 && b.key !== lastKey)
+        : buckets.findIndex((b) => b.items.length > 0);
+
+    if (idx === -1) break;
+    const line = buckets[idx].items.shift()!;
+    result.push(line);
+    lastKey = buckets[idx].key;
+  }
+
+  return result;
 }
 
 function getApiCredentials() {
@@ -410,7 +457,7 @@ async function shuffleBatchLinesRaw(batchId: number): Promise<void> {
 
   if (lines.length <= 1) return;
 
-  const shuffled = shuffle(lines.map((l) => l.content));
+  const shuffled = shuffleAndSpread(lines.map((l) => l.content));
 
   await db.transaction(async (tx) => {
     await tx.delete(batchLinesTable).where(eq(batchLinesTable.batchId, batchId));
