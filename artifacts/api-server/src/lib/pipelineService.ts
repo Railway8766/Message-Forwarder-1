@@ -45,11 +45,20 @@ function decryptSession(stored: string): string {
 }
 
 function matchesLineFilter(line: string, pattern: string): boolean {
+  // Fall back to 9+ digit default if pattern is empty/null/undefined
+  const pat = pattern?.trim() || "\\d{9,}";
   try {
-    return new RegExp(pattern).test(line);
+    return new RegExp(pat).test(line);
   } catch {
     return /\d{9,}/.test(line);
   }
+}
+
+// Strip any leading characters before the first digit on a line.
+// Handles bot responses that prefix numbers with ` or other symbols.
+// Also trims trailing whitespace but preserves trailing signs (e.g. +/-).
+function cleanLine(line: string): string {
+  return line.replace(/^[^\d]+/, "").trimEnd();
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -289,7 +298,10 @@ async function getOrCreateBatch(): Promise<number> {
 }
 
 async function appendLines(lines: string[]): Promise<void> {
-  if (lines.length === 0) return;
+  // Drop blank lines to avoid empty entries in the batch file
+  const clean = lines.map(cleanLine).filter((l) => l.length > 0);
+  if (clean.length === 0) return;
+  lines = clean;
 
   const finishedBatchId = await withBatchLock(async () => {
     const batchId = await getOrCreateBatch();
@@ -532,7 +544,9 @@ async function processExtractedString(
           const text: string = (msg as any)?.text ?? (msg as any)?.message ?? "";
           const matchedLines = text
             .split("\n")
-            .filter((line) => matchesLineFilter(line, lineFilter));
+            .filter((line) => matchesLineFilter(line, lineFilter))
+            .map(cleanLine)
+            .filter((line) => line.length > 0);
 
           if (matchedLines.length > 0) {
             pendingStrings = Math.max(0, pendingStrings - 1);
