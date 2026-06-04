@@ -26,7 +26,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-screen w-screen bg-background">
-        <Spinner size="lg" className="text-primary" data-testid="auth-loading-spinner" />
+        <Spinner className="size-8 text-primary" data-testid="auth-loading-spinner" />
       </div>
     );
   }
