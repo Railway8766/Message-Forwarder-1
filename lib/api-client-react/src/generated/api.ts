@@ -924,6 +924,76 @@ export function useListBatches<TData = Awaited<ReturnType<typeof listBatches>>, 
 
 
 
+export const getSendBatchUrl = (id: number,) => {
+
+
+
+
+  return `/api/batches/${id}/send`
+}
+
+/**
+ * @summary Manually send a batch to the destination bot
+ */
+export const sendBatch = async (id: number, options?: RequestInit): Promise<Batch> => {
+
+  return customFetch<Batch>(getSendBatchUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getSendBatchMutationOptions = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sendBatch>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof sendBatch>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['sendBatch'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sendBatch>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  sendBatch(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SendBatchMutationResult = NonNullable<Awaited<ReturnType<typeof sendBatch>>>
+
+    export type SendBatchMutationError = ErrorType<ErrorResponse>
+
+    /**
+ * @summary Manually send a batch to the destination bot
+ */
+export const useSendBatch = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sendBatch>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof sendBatch>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getSendBatchMutationOptions(options));
+    }
+
 export const getDownloadBatchUrl = (id: number,) => {
 
 

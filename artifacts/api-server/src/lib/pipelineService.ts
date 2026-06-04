@@ -12,7 +12,9 @@ import {
 import { eq, desc } from "drizzle-orm";
 import { logger } from "./logger.js";
 
-const SIXTEEN_DIGIT_PATTERN = /\b\d{16,}\b/g;
+function hasSixteenDigits(line: string): boolean {
+  return /\b\d{16,}\b/.test(line);
+}
 
 export interface AuthState {
   loggedIn: boolean;
@@ -41,7 +43,9 @@ function getApiCredentials() {
   const apiId = process.env["TELEGRAM_API_ID"];
   const apiHash = process.env["TELEGRAM_API_HASH"];
   if (!apiId || !apiHash) {
-    throw new Error("TELEGRAM_API_ID and TELEGRAM_API_HASH environment variables are required. Get them from https://my.telegram.org/apps");
+    throw new Error(
+      "TELEGRAM_API_ID and TELEGRAM_API_HASH environment variables are required. Get them from https://my.telegram.org/apps",
+    );
   }
   return { apiId: parseInt(apiId, 10), apiHash };
 }
@@ -63,7 +67,9 @@ export async function getAuthStatus(): Promise<AuthState> {
   };
 }
 
-export async function requestCode(phone: string): Promise<{ phoneCodeHash: string; sessionId: string }> {
+export async function requestCode(
+  phone: string,
+): Promise<{ phoneCodeHash: string; sessionId: string }> {
   const { apiId, apiHash } = getApiCredentials();
   const client = new TelegramClient(new StringSession(""), apiId, apiHash, {
     connectionRetries: 3,
@@ -72,7 +78,11 @@ export async function requestCode(phone: string): Promise<{ phoneCodeHash: strin
 
   const result = await client.sendCode({ apiId, apiHash }, phone);
   const sessionId = Math.random().toString(36).slice(2);
-  pendingAuthSessions.set(sessionId, { client, phoneCodeHash: result.phoneCodeHash, phone });
+  pendingAuthSessions.set(sessionId, {
+    client,
+    phoneCodeHash: result.phoneCodeHash,
+    phone,
+  });
 
   return { phoneCodeHash: result.phoneCodeHash, sessionId };
 }
@@ -85,18 +95,25 @@ export async function verifyCode(
   password?: string | null,
 ): Promise<AuthState> {
   const pending = pendingAuthSessions.get(sessionId);
-  if (!pending) throw new Error("Session expired or not found. Please request a new code.");
+  if (!pending)
+    throw new Error(
+      "Session expired or not found. Please request a new code.",
+    );
 
   const { client } = pending;
+  const { apiId, apiHash } = getApiCredentials();
 
   try {
-    await client.signIn({ apiId: getApiCredentials().apiId, apiHash: getApiCredentials().apiHash }, {
-      phoneNumber: phone,
-      phoneCodeHash,
+    await client.start({
+      phoneNumber: () => Promise.resolve(phone),
       phoneCode: () => Promise.resolve(code),
       password: password ? () => Promise.resolve(password) : undefined,
-      onError: (err) => { throw err; },
+      onError: (err: Error) => {
+        throw err;
+      },
     });
+    void apiId;
+    void apiHash;
   } finally {
     pendingAuthSessions.delete(sessionId);
   }
@@ -140,7 +157,11 @@ export function getPipelineStatus() {
   };
 }
 
-async function logActivity(type: string, message: string, metadata?: string) {
+async function logActivity(
+  type: string,
+  message: string,
+  metadata?: string,
+) {
   try {
     await db.insert(activityLogTable).values({ type, message, metadata });
     lastActivity = new Date().toISOString();
@@ -173,9 +194,15 @@ async function appendLines(lines: string[]): Promise<void> {
   await db.insert(batchLinesTable).values(toInsert);
 
   lineCount += lines.length;
-  await db.update(batchesTable).set({ lineCount }).where(eq(batchesTable.id, batchId));
+  await db
+    .update(batchesTable)
+    .set({ lineCount })
+    .where(eq(batchesTable.id, batchId));
 
-  await logActivity("generate", `Captured ${lines.length} lines (total: ${lineCount}/${batchSize})`);
+  await logActivity(
+    "generate",
+    `Captured ${lines.length} lines (total: ${lineCount}/${batchSize})`,
+  );
 
   if (lineCount >= batchSize) {
     await finalizeBatch(batchId);
@@ -183,8 +210,14 @@ async function appendLines(lines: string[]): Promise<void> {
 }
 
 async function finalizeBatch(batchId: number): Promise<void> {
-  await db.update(batchesTable).set({ status: "ready" }).where(eq(batchesTable.id, batchId));
-  await logActivity("batch_complete", `Batch #${batchId} complete with ${lineCount} lines. Sending to destination bot.`);
+  await db
+    .update(batchesTable)
+    .set({ status: "ready" })
+    .where(eq(batchesTable.id, batchId));
+  await logActivity(
+    "batch_complete",
+    `Batch #${batchId} complete with ${lineCount} lines. Sending to destination bot.`,
+  );
 
   currentBatchId = null;
   lineCount = 0;
@@ -192,7 +225,7 @@ async function finalizeBatch(batchId: number): Promise<void> {
   await sendBatchToDestination(batchId);
 }
 
-async function sendBatchToDestination(batchId: number): Promise<void> {
+export async function sendBatchToDestination(batchId: number): Promise<void> {
   try {
     const [session] = await db
       .select()
@@ -200,10 +233,11 @@ async function sendBatchToDestination(batchId: number): Promise<void> {
       .orderBy(desc(telegramSessionsTable.id))
       .limit(1);
 
-    if (!session) return;
+    if (!session) throw new Error("Not logged in to Telegram");
 
     const [config] = await db.select().from(pipelineConfigsTable).limit(1);
-    if (!config?.destinationBot) return;
+    if (!config?.destinationBot)
+      throw new Error("Destination bot not configured");
 
     const lines = await db
       .select()
@@ -212,32 +246,54 @@ async function sendBatchToDestination(batchId: number): Promise<void> {
       .orderBy(batchLinesTable.id);
 
     const { apiId, apiHash } = getApiCredentials();
-    const client = new TelegramClient(new StringSession(session.sessionString), apiId, apiHash, {
-      connectionRetries: 3,
-    });
+    const client = new TelegramClient(
+      new StringSession(session.sessionString),
+      apiId,
+      apiHash,
+      { connectionRetries: 3 },
+    );
     await client.connect();
 
     const content = lines.map((l) => l.content).join("\n");
     const fileName = `batch_${batchId}_${Date.now()}.txt`;
-
     const buffer = Buffer.from(content, "utf-8");
 
     await client.sendFile(config.destinationBot, {
       file: buffer,
-      attributes: [{ CONSTRUCTOR_ID: 0x15590068, className: "DocumentAttributeFilename", fileName } as any],
+      attributes: [
+        {
+          CONSTRUCTOR_ID: 0x15590068,
+          className: "DocumentAttributeFilename",
+          fileName,
+        } as any,
+      ],
     });
 
-    await db.update(batchesTable).set({ status: "sent", sentAt: new Date() }).where(eq(batchesTable.id, batchId));
-    await logActivity("send", `Batch #${batchId} sent to ${config.destinationBot}`);
+    await db
+      .update(batchesTable)
+      .set({ status: "sent", sentAt: new Date() })
+      .where(eq(batchesTable.id, batchId));
+    await logActivity(
+      "send",
+      `Batch #${batchId} sent to ${config.destinationBot}`,
+    );
 
     await client.disconnect();
   } catch (err) {
     logger.error({ err }, `Failed to send batch ${batchId}`);
-    await logActivity("error", `Failed to send batch #${batchId}: ${String(err)}`);
+    await logActivity(
+      "error",
+      `Failed to send batch #${batchId}: ${String(err)}`,
+    );
+    throw err;
   }
 }
 
-async function processExtractedString(extracted: string, genBot: string, client: TelegramClient): Promise<void> {
+async function processExtractedString(
+  extracted: string,
+  genBot: string,
+  client: TelegramClient,
+): Promise<void> {
   const prefix = extracted.slice(0, 8);
   const command = `/gen ${prefix}`;
 
@@ -252,19 +308,25 @@ async function processExtractedString(extracted: string, genBot: string, client:
       const handler = async (event: NewMessageEvent) => {
         const msg = event.message;
         const sender = await msg.getSender();
-        const senderUsername = (sender as { username?: string }).username ?? "";
+        const senderUsername =
+          (sender as { username?: string }).username ?? "";
 
-        if (senderUsername.toLowerCase() !== genBot.replace("@", "").toLowerCase()) return;
+        if (
+          senderUsername.toLowerCase() !==
+          genBot.replace("@", "").toLowerCase()
+        )
+          return;
 
         const text = msg.text ?? "";
         const matchedLines = text
           .split("\n")
-          .filter((line) => SIXTEEN_DIGIT_PATTERN.test(line));
-
-        SIXTEEN_DIGIT_PATTERN.lastIndex = 0;
+          .filter((line) => hasSixteenDigits(line));
 
         if (matchedLines.length > 0) {
-          client.removeEventHandler(handler, new NewMessage({ fromUsers: [genBot] }));
+          client.removeEventHandler(
+            handler,
+            new NewMessage({ fromUsers: [genBot] }),
+          );
           pendingStrings = Math.max(0, pendingStrings - 1);
           await appendLines(matchedLines);
           resolve();
@@ -274,7 +336,10 @@ async function processExtractedString(extracted: string, genBot: string, client:
       client.addEventHandler(handler, new NewMessage({ fromUsers: [genBot] }));
 
       setTimeout(() => {
-        client.removeEventHandler(handler, new NewMessage({ fromUsers: [genBot] }));
+        client.removeEventHandler(
+          handler,
+          new NewMessage({ fromUsers: [genBot] }),
+        );
         pendingStrings = Math.max(0, pendingStrings - 1);
         logger.warn({ command }, "Timeout waiting for gen bot response");
         resolve();
@@ -283,7 +348,10 @@ async function processExtractedString(extracted: string, genBot: string, client:
   } catch (err) {
     pendingStrings = Math.max(0, pendingStrings - 1);
     logger.error({ err }, "Error processing extracted string");
-    await logActivity("error", `Error processing ${extracted}: ${String(err)}`);
+    await logActivity(
+      "error",
+      `Error processing ${extracted}: ${String(err)}`,
+    );
   }
 }
 
@@ -300,18 +368,26 @@ export async function startPipeline(): Promise<void> {
 
   const [config] = await db.select().from(pipelineConfigsTable).limit(1);
   if (!config?.sourceChannel || !config?.generatorBot) {
-    throw new Error("Pipeline not configured. Set source channel and generator bot first.");
+    throw new Error(
+      "Pipeline not configured. Set source channel and generator bot first.",
+    );
   }
 
   const { apiId, apiHash } = getApiCredentials();
-  monitorClient = new TelegramClient(new StringSession(session.sessionString), apiId, apiHash, {
-    connectionRetries: 5,
-  });
+  monitorClient = new TelegramClient(
+    new StringSession(session.sessionString),
+    apiId,
+    apiHash,
+    { connectionRetries: 5 },
+  );
 
   await monitorClient.connect();
   pipelineRunning = true;
 
-  await logActivity("start", `Pipeline started. Monitoring: ${config.sourceChannel}`);
+  await logActivity(
+    "start",
+    `Pipeline started. Monitoring: ${config.sourceChannel}`,
+  );
 
   const generatorBot = config.generatorBot;
   const client = monitorClient;
@@ -320,7 +396,7 @@ export async function startPipeline(): Promise<void> {
     if (!pipelineRunning) return;
 
     const text = event.message?.text ?? "";
-    const matches = text.match(SIXTEEN_DIGIT_PATTERN);
+    const matches = text.match(/\b\d{16,}\b/g);
 
     if (matches && matches.length > 0) {
       for (const match of matches) {
@@ -329,7 +405,10 @@ export async function startPipeline(): Promise<void> {
     }
   }, new NewMessage({ chats: [config.sourceChannel] }));
 
-  logger.info({ sourceChannel: config.sourceChannel }, "Pipeline monitoring started");
+  logger.info(
+    { sourceChannel: config.sourceChannel },
+    "Pipeline monitoring started",
+  );
 }
 
 export async function stopPipeline(): Promise<void> {
@@ -340,6 +419,7 @@ export async function stopPipeline(): Promise<void> {
     try {
       await monitorClient.disconnect();
     } catch {
+      // ignore disconnect errors
     }
     monitorClient = null;
   }
@@ -350,8 +430,13 @@ export async function stopPipeline(): Promise<void> {
 
 export async function clearBuffer(): Promise<void> {
   if (currentBatchId !== null) {
-    await db.update(batchesTable).set({ status: "cancelled" }).where(eq(batchesTable.id, currentBatchId));
-    await db.delete(batchLinesTable).where(eq(batchLinesTable.batchId, currentBatchId));
+    await db
+      .update(batchesTable)
+      .set({ status: "cancelled" })
+      .where(eq(batchesTable.id, currentBatchId));
+    await db
+      .delete(batchLinesTable)
+      .where(eq(batchLinesTable.batchId, currentBatchId));
     currentBatchId = null;
   }
   lineCount = 0;

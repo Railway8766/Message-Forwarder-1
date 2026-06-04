@@ -12,6 +12,7 @@ import {
   stopPipeline,
   getPipelineStatus,
   clearBuffer,
+  sendBatchToDestination,
 } from "../lib/pipelineService.js";
 
 const router: IRouter = Router();
@@ -114,6 +115,40 @@ router.get("/batches", async (_req, res): Promise<void> => {
       sentAt: b.sentAt ? b.sentAt.toISOString() : null,
     })),
   );
+});
+
+router.post("/batches/:id/send", async (req, res): Promise<void> => {
+  const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const id = parseInt(rawId, 10);
+
+  if (isNaN(id)) {
+    res.status(400).json({ error: "Invalid batch id" });
+    return;
+  }
+
+  const [batch] = await db.select().from(batchesTable).where(eq(batchesTable.id, id));
+  if (!batch) {
+    res.status(404).json({ error: "Batch not found" });
+    return;
+  }
+
+  if (batch.status === "sent") {
+    res.status(400).json({ error: "Batch has already been sent" });
+    return;
+  }
+
+  try {
+    await sendBatchToDestination(id);
+    const [updated] = await db.select().from(batchesTable).where(eq(batchesTable.id, id));
+    res.json({
+      ...updated,
+      createdAt: updated!.createdAt.toISOString(),
+      sentAt: updated!.sentAt ? updated!.sentAt.toISOString() : null,
+    });
+  } catch (err) {
+    req.log.error({ err }, "Failed to manually send batch");
+    res.status(400).json({ error: String(err) });
+  }
 });
 
 router.get("/batches/:id/download", async (req, res): Promise<void> => {

@@ -1,22 +1,35 @@
-import { useListBatches } from "@workspace/api-client-react";
+import { useListBatches, useSendBatch } from "@workspace/api-client-react";
 import { format } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Download, Database, Clock } from "lucide-react";
+import { Download, Database, Clock, Send } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/hooks/use-toast";
 
 export default function Batches() {
-  const { data: batches, isLoading } = useListBatches();
+  const { data: batches, isLoading, refetch } = useListBatches();
+  const sendBatch = useSendBatch();
+
+  const handleSend = (batchId: number) => {
+    sendBatch.mutate({ id: batchId }, {
+      onSuccess: () => {
+        toast({ title: "Batch dispatched", description: `Batch #${batchId} sent to destination bot.` });
+        refetch();
+      },
+      onError: (err: any) => {
+        toast({ title: "Send failed", description: err.message, variant: "destructive" });
+      },
+    });
+  };
 
   const handleDownload = async (batchId: number) => {
     try {
       toast({ title: "Downloading batch", description: `Fetching batch ${batchId}...` });
       // In a real app we might use useDownloadBatch query, 
       // but typically downloads are easiest triggered via a direct fetch if returning a file
-      const response = await fetch(`/api/pipeline/batches/${batchId}/download`, {
+      const response = await fetch(`/api/batches/${batchId}/download`, {
         method: "GET"
       });
       
@@ -28,7 +41,7 @@ export default function Batches() {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `batch-${batchId}.csv`;
+      a.download = `batch-${batchId}.txt`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -97,15 +110,29 @@ export default function Batches() {
                     {batch.sentAt ? format(new Date(batch.sentAt), "yyyy-MM-dd HH:mm") : "—"}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button 
-                      variant="ghost" 
-                      size="sm" 
-                      onClick={() => handleDownload(batch.id)}
-                      className="opacity-0 group-hover:opacity-100 transition-opacity uppercase text-xs"
-                      data-testid={`button-download-${batch.id}`}
-                    >
-                      <Download className="w-4 h-4 mr-2" /> Download
-                    </Button>
+                    <div className="flex justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                      {batch.status !== "sent" && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleSend(batch.id)}
+                          disabled={sendBatch.isPending}
+                          className="uppercase text-xs text-green-400 hover:text-green-300"
+                          data-testid={`button-send-${batch.id}`}
+                        >
+                          <Send className="w-4 h-4 mr-2" /> Send
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleDownload(batch.id)}
+                        className="uppercase text-xs"
+                        data-testid={`button-download-${batch.id}`}
+                      >
+                        <Download className="w-4 h-4 mr-2" /> Download
+                      </Button>
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}

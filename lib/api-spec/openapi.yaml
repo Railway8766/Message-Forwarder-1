@@ -220,6 +220,37 @@ paths:
                 items:
                   $ref: "#/components/schemas/Batch"
 
+  /batches/{id}/send:
+    post:
+      operationId: sendBatch
+      tags: [batches]
+      summary: Manually send a batch to the destination bot
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Batch sent successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Batch"
+        "400":
+          description: Cannot send batch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Batch not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /batches/{id}/download:
     get:
       operationId: downloadBatch

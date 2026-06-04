@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useGetPipelineStatus, useStartPipeline, useStopPipeline, useClearBuffer, useListActivity } from "@workspace/api-client-react";
+import { useGetPipelineStatus, getGetPipelineStatusQueryKey, useStartPipeline, useStopPipeline, useClearBuffer, useListActivity, getListActivityQueryKey } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -10,8 +10,8 @@ import { toast } from "@/hooks/use-toast";
 import { format } from "date-fns";
 
 export default function Dashboard() {
-  const { data: status } = useGetPipelineStatus({ query: { refetchInterval: 3000 } });
-  const { data: activities } = useListActivity({ limit: 50 }, { query: { refetchInterval: 3000 } });
+  const { data: status } = useGetPipelineStatus({ query: { refetchInterval: 3000, queryKey: getGetPipelineStatusQueryKey() } });
+  const { data: activities } = useListActivity({ limit: 50 }, { query: { refetchInterval: 3000, queryKey: getListActivityQueryKey({ limit: 50 }) } });
   
   const startPipeline = useStartPipeline();
   const stopPipeline = useStopPipeline();

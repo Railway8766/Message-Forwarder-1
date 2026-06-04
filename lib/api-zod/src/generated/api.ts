@@ -169,6 +169,22 @@ export const ListBatchesResponse = zod.array(ListBatchesResponseItem)
 
 
 /**
+ * @summary Manually send a batch to the destination bot
+ */
+export const SendBatchParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const SendBatchResponse = zod.object({
+  "id": zod.number(),
+  "status": zod.string(),
+  "lineCount": zod.number(),
+  "createdAt": zod.string(),
+  "sentAt": zod.string().nullish()
+})
+
+
+/**
  * @summary Download batch as text file
  */
 export const DownloadBatchParams = zod.object({
