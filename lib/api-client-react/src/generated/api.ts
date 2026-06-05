@@ -1289,6 +1289,48 @@ export const useSendBatch = <TError = ErrorType<ErrorResponse>,
       return useMutation(getSendBatchMutationOptions(options));
     }
 
+export const getDeleteBatchUrl = (id: number) => `/api/batches/${id}`;
+
+/**
+ * @summary Delete a batch and free its used prefixes so strings can be re-processed
+ */
+export const deleteBatch = async (id: number, options?: RequestInit): Promise<{ ok: boolean; deletedLines: number; freedPrefixes: number }> => {
+  return customFetch<{ ok: boolean; deletedLines: number; freedPrefixes: number }>(getDeleteBatchUrl(id), {
+    ...options,
+    method: 'DELETE',
+  });
+};
+
+export const getDeleteBatchMutationOptions = <TError = ErrorType<ErrorResponse>, TContext = unknown>(
+  options?: { mutation?: UseMutationOptions<Awaited<ReturnType<typeof deleteBatch>>, TError, { id: number }, TContext>; request?: SecondParameter<typeof customFetch> }
+): UseMutationOptions<Awaited<ReturnType<typeof deleteBatch>>, TError, { id: number }, TContext> => {
+  const mutationKey = ['deleteBatch'];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteBatch>>, { id: number }> = (props) => {
+    const { id } = props ?? {};
+    return deleteBatch(id, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeleteBatchMutationResult = NonNullable<Awaited<ReturnType<typeof deleteBatch>>>;
+export type DeleteBatchMutationError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary Delete a batch and free its used prefixes so strings can be re-processed
+ */
+export const useDeleteBatch = <TError = ErrorType<ErrorResponse>, TContext = unknown>(
+  options?: { mutation?: UseMutationOptions<Awaited<ReturnType<typeof deleteBatch>>, TError, { id: number }, TContext>; request?: SecondParameter<typeof customFetch> }
+): UseMutationResult<Awaited<ReturnType<typeof deleteBatch>>, TError, { id: number }, TContext> => {
+  return useMutation(getDeleteBatchMutationOptions(options));
+};
+
 export const getResetBatchPrefixesUrl = (id: number,) => {
 
 

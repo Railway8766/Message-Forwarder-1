@@ -301,6 +301,49 @@ router.post("/batches/:id/send", async (req, res): Promise<void> => {
   }
 });
 
+router.delete("/batches/:id", async (req, res): Promise<void> => {
+  const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const id = parseInt(rawId, 10);
+
+  if (isNaN(id)) {
+    res.status(400).json({ error: "Invalid batch id" });
+    return;
+  }
+
+  const [batch] = await db.select().from(batchesTable).where(eq(batchesTable.id, id));
+  if (!batch) {
+    res.status(404).json({ error: "Batch not found" });
+    return;
+  }
+
+  // Collect all 8-digit prefixes from the batch lines so we can free them
+  const lines = await db
+    .select()
+    .from(batchLinesTable)
+    .where(eq(batchLinesTable.batchId, id));
+
+  const prefixes = [
+    ...new Set(
+      lines
+        .map((l) => l.content.match(/^(\d{8})/)?.[1])
+        .filter((p): p is string => !!p),
+    ),
+  ];
+
+  // Wipe in order: lines → used prefixes → batch record
+  await db.delete(batchLinesTable).where(eq(batchLinesTable.batchId, id));
+
+  let freedPrefixes = 0;
+  if (prefixes.length > 0) {
+    await db.delete(usedPrefixesTable).where(inArray(usedPrefixesTable.prefix, prefixes));
+    freedPrefixes = prefixes.length;
+  }
+
+  await db.delete(batchesTable).where(eq(batchesTable.id, id));
+
+  res.json({ ok: true, deletedLines: lines.length, freedPrefixes });
+});
+
 router.post("/batches/:id/reset-prefixes", async (req, res): Promise<void> => {
   const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const id = parseInt(rawId, 10);

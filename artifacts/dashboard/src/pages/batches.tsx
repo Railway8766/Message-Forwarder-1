@@ -1,10 +1,21 @@
-import { useListBatches, useSendBatch, useResetBatchPrefixes } from "@workspace/api-client-react";
+import { useListBatches, useSendBatch, useResetBatchPrefixes, useDeleteBatch } from "@workspace/api-client-react";
 import { format } from "date-fns";
 import { Card } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Download, Database, Clock, Send, RotateCcw } from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Download, Database, Clock, Send, RotateCcw, Trash2 } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/hooks/use-toast";
 
@@ -12,6 +23,7 @@ export default function Batches() {
   const { data: batches, isLoading, refetch } = useListBatches();
   const sendBatch = useSendBatch();
   const resetPrefixes = useResetBatchPrefixes();
+  const deleteBatch = useDeleteBatch();
 
   const handleSend = (batchId: number) => {
     sendBatch.mutate({ id: batchId }, {
@@ -35,6 +47,21 @@ export default function Batches() {
       },
       onError: (err: any) => {
         toast({ title: "Reset failed", description: err.message, variant: "destructive" });
+      },
+    });
+  };
+
+  const handleDelete = (batchId: number) => {
+    deleteBatch.mutate({ id: batchId }, {
+      onSuccess: (data) => {
+        toast({
+          title: "Batch cleared",
+          description: `Batch #${batchId} deleted. ${data.deletedLines} line(s) removed, ${data.freedPrefixes} prefix(es) freed — they can be re-processed.`,
+        });
+        refetch();
+      },
+      onError: (err: any) => {
+        toast({ title: "Delete failed", description: err.message, variant: "destructive" });
       },
     });
   };
@@ -150,6 +177,37 @@ export default function Batches() {
                       >
                         <Download className="w-4 h-4 mr-2" /> Download
                       </Button>
+                      <AlertDialog>
+                        <AlertDialogTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="uppercase text-xs text-red-400 hover:text-red-300"
+                            disabled={deleteBatch.isPending}
+                            data-testid={`button-clear-${batch.id}`}
+                          >
+                            <Trash2 className="w-4 h-4 mr-2" /> Clear
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent className="font-mono">
+                          <AlertDialogHeader>
+                            <AlertDialogTitle className="uppercase tracking-wider">Clear Batch #{batch.id}?</AlertDialogTitle>
+                            <AlertDialogDescription className="space-y-2">
+                              <span className="block">This will permanently delete the batch and all its lines.</span>
+                              <span className="block text-yellow-400">All strings from this batch will also be removed from the used-prefixes DB — they can be extracted and re-processed again.</span>
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel className="uppercase text-xs">Cancel</AlertDialogCancel>
+                            <AlertDialogAction
+                              onClick={() => handleDelete(batch.id)}
+                              className="uppercase text-xs bg-red-600 hover:bg-red-700"
+                            >
+                              Clear Batch
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
                     </div>
                   </TableCell>
                 </TableRow>
