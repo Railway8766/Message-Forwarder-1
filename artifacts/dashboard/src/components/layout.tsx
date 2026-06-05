@@ -12,7 +12,7 @@ import {
   SidebarMenuButton,
   SidebarFooter
 } from "@/components/ui/sidebar";
-import { Activity, LayoutDashboard, Settings, LogOut, TerminalSquare } from "lucide-react";
+import { Activity, LayoutDashboard, Settings, LogOut, TerminalSquare, ShieldCheck } from "lucide-react";
 import { useLogout, useGetAuthStatus } from "@workspace/api-client-react";
 import { toast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -37,6 +37,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const navItems = [
     { name: "Dashboard", href: "/", icon: LayoutDashboard },
     { name: "Batches", href: "/batches", icon: Activity },
+    { name: "Checker", href: "/checker", icon: ShieldCheck },
     { name: "Settings", href: "/settings", icon: Settings },
   ];
 

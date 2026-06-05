@@ -38,7 +38,7 @@ function encryptSession(plain: string): string {
   return iv.toString("hex") + ":" + encrypted.toString("hex");
 }
 
-function decryptSession(stored: string): string {
+export function decryptSession(stored: string): string {
   if (!stored.includes(":")) return stored;
   const [ivHex, encHex] = stored.split(":", 2);
   const iv = Buffer.from(ivHex!, "hex");
@@ -127,7 +127,7 @@ function shuffleAndSpread(lines: string[]): string[] {
   return result;
 }
 
-function getApiCredentials() {
+export function getApiCredentials() {
   const apiId = process.env["TELEGRAM_API_ID"];
   const apiHash = process.env["TELEGRAM_API_HASH"];
   if (!apiId || !apiHash) {

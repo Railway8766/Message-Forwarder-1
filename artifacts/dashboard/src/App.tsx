@@ -7,6 +7,7 @@ import Login from "@/pages/login";
 import Dashboard from "@/pages/dashboard";
 import Batches from "@/pages/batches";
 import Settings from "@/pages/settings";
+import Checker from "@/pages/checker";
 import { AuthGuard } from "@/components/auth-guard";
 import { AppLayout } from "@/components/layout";
 
@@ -19,6 +20,7 @@ function ProtectedRoutes() {
         <Route path="/" component={Dashboard} />
         <Route path="/batches" component={Batches} />
         <Route path="/settings" component={Settings} />
+        <Route path="/checker" component={Checker} />
         <Route component={NotFound} />
       </Switch>
     </AppLayout>

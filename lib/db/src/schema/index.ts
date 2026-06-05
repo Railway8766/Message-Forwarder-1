@@ -7,3 +7,4 @@ export * from "./sourceChannel";
 export * from "./processedMessage";
 export * from "./hit";
 export * from "./scannedBotFile";
+export * from "./checker";
