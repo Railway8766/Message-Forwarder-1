@@ -15,6 +15,7 @@ import {
   processedMessagesTable,
   hitsTable,
   scannedBotFilesTable,
+  blacklistedBinsTable,
 } from "@workspace/db";
 import { eq, desc, and, inArray } from "drizzle-orm";
 import { logger } from "./logger.js";
@@ -1438,12 +1439,111 @@ async function dispatchGenCommand(
   }
 }
 
+/**
+ * Send the extracted string to the configured validator bot and check for
+ * ✅ (pass → send to /gen) or ❌ (fail → blacklist permanently, skip /gen).
+ *
+ * Returns true  = passed / no validator configured / timeout (non-blocking).
+ * Returns false = ❌ received; string has been added to the blacklist.
+ */
+async function validateWithBot(
+  extracted: string,
+  validatorBot: string,
+  validatorPrefix: string,
+  validatorDelaySec: number,
+  client: TelegramClient,
+): Promise<boolean> {
+  try {
+    // Snapshot latest incoming message ID so we skip pre-existing messages
+    let lastMsgId = 0;
+    try {
+      const preMsgs = await client.getMessages(validatorBot, { limit: 1 });
+      const first = (preMsgs as any[])[0];
+      lastMsgId = first ? Number((first as any).id ?? 0) : 0;
+    } catch { /* non-fatal */ }
+
+    // Honour the configured inter-send delay
+    await sleep(validatorDelaySec * 1_000);
+
+    const command = `${validatorPrefix} ${extracted}`;
+    await client.sendMessage(validatorBot, { message: command });
+    await logActivity("validate", `Validator → ${command}`);
+
+    // Poll up to 15 s for ✅ or ❌ in the bot's response
+    await sleep(1_500);
+    const deadline = Date.now() + 15_000;
+
+    while (Date.now() < deadline && pipelineRunning) {
+      try {
+        const msgs = await client.getMessages(validatorBot, { limit: 8 });
+        for (const msg of (msgs as any[])) {
+          const msgId = Number((msg as any).id ?? 0);
+          if (msgId <= lastMsgId) continue;
+
+          const text: string = (msg as any).text ?? (msg as any).message ?? "";
+
+          if (text.includes("✅")) {
+            await logActivity("validate", `✅ PASS — ${extracted}`);
+            return true;
+          }
+          if (text.includes("❌")) {
+            await logActivity("validate", `❌ FAIL — blacklisting ${extracted}`);
+            await db
+              .insert(blacklistedBinsTable)
+              .values({ bin: extracted })
+              .onConflictDoNothing();
+            return false;
+          }
+        }
+      } catch (pollErr) {
+        logger.warn({ pollErr }, "Validator poll error (non-fatal)");
+      }
+      await sleep(1_000);
+    }
+
+    // Timeout — pass through so we don't block the pipeline
+    await logActivity("validate", `Validator timeout for ${extracted} — passing through`);
+    return true;
+  } catch (err) {
+    logger.warn({ err }, "validateWithBot failed — passing through");
+    return true;
+  }
+}
+
 async function processExtractedString(
   extracted: string,
   genBot: string,
   lineFilter: string,
   client: TelegramClient,
 ): Promise<void> {
+  // ── Blacklist check ──────────────────────────────────────────────────────────
+  const [banned] = await db
+    .select()
+    .from(blacklistedBinsTable)
+    .where(eq(blacklistedBinsTable.bin, extracted))
+    .limit(1);
+  if (banned) {
+    await logActivity("skip", `Blacklisted bin skipped: ${extracted}`);
+    return;
+  }
+
+  // ── Validator bot check (if configured) ─────────────────────────────────────
+  const [cfg] = await db.select().from(pipelineConfigsTable).limit(1);
+  const validatorBot = cfg?.validatorBot?.trim() ?? "";
+  const validatorPrefix = cfg?.validatorPrefix?.trim() ?? "";
+  const validatorDelaySec = cfg?.validatorDelaySec ?? 5;
+
+  if (validatorBot && validatorPrefix) {
+    const passed = await validateWithBot(
+      extracted,
+      validatorBot,
+      validatorPrefix,
+      validatorDelaySec,
+      client,
+    );
+    if (!passed) return; // ❌ — blacklisted and skipped
+  }
+
   const prefix = extracted.slice(0, 8);
 
   const reserved = await db

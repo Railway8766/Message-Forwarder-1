@@ -33,6 +33,9 @@ const configSchema = z.object({
   genDelaySec: z.coerce.number().min(1, "Minimum 1 second").max(300, "Maximum 300 seconds"),
   sendBatchToBot: z.boolean().default(true),
   autoQueueChecker: z.boolean().default(true),
+  validatorBot: z.string().default(""),
+  validatorPrefix: z.string().default(""),
+  validatorDelaySec: z.coerce.number().min(1).max(300).default(5),
 });
 
 const channelSchema = z.object({
@@ -764,6 +767,9 @@ export default function Settings() {
       genDelaySec: 25,
       sendBatchToBot: true,
       autoQueueChecker: true,
+      validatorBot: "",
+      validatorPrefix: "",
+      validatorDelaySec: 5,
     },
   });
 
@@ -782,6 +788,9 @@ export default function Settings() {
         genDelaySec: (config as any).genDelaySec ?? 25,
         sendBatchToBot: (config as any).sendBatchToBot ?? true,
         autoQueueChecker: (config as any).autoQueueChecker ?? true,
+        validatorBot: (config as any).validatorBot ?? "",
+        validatorPrefix: (config as any).validatorPrefix ?? "",
+        validatorDelaySec: (config as any).validatorDelaySec ?? 5,
       });
     }
   }, [config, form]);
@@ -1086,6 +1095,62 @@ export default function Settings() {
                         <FormDescription className="text-xs text-muted-foreground">
                           Wait time before each <code className="bg-muted/30 px-1">/gen</code> send. Lower = faster, but risks rate-limits. Default: 25 s.
                         </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                {/* Validator Bot */}
+                <div className="border border-border/30 bg-muted/5 p-4 space-y-4">
+                  <div>
+                    <p className="text-xs uppercase text-muted-foreground tracking-wider font-semibold">Validator Bot</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Optional layer between extraction and /gen. Each extracted string is sent here first — ✅ passes it through to /gen, ❌ blacklists it permanently. Leave bot or prefix empty to disable.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <FormField
+                      control={form.control}
+                      name="validatorBot"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs uppercase tracking-wider">Validator Bot Username</FormLabel>
+                          <FormControl>
+                            <Input placeholder="@ValidatorBot" {...field} />
+                          </FormControl>
+                          <FormDescription className="text-xs">The bot that checks each extracted string.</FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="validatorPrefix"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs uppercase tracking-wider">Command Prefix</FormLabel>
+                          <FormControl>
+                            <Input placeholder="/check" {...field} />
+                          </FormControl>
+                          <FormDescription className="text-xs">Prefix sent before the string, e.g. /check → "/check 1234567890".</FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+                  <FormField
+                    control={form.control}
+                    name="validatorDelaySec"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs uppercase tracking-wider">Send Interval (seconds)</FormLabel>
+                        <FormControl>
+                          <div className="flex items-center gap-2">
+                            <Input type="number" min={1} max={300} className="w-32" {...field} />
+                            <span className="text-sm text-muted-foreground">seconds between each validator send</span>
+                          </div>
+                        </FormControl>
                         <FormMessage />
                       </FormItem>
                     )}

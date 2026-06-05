@@ -24,6 +24,10 @@ export const pipelineConfigsTable = pgTable("pipeline_configs", {
   // Batch dispatch toggles
   sendBatchToBot: boolean("send_batch_to_bot").notNull().default(true),
   autoQueueChecker: boolean("auto_queue_checker").notNull().default(true),
+  // Validator bot (runs between extraction and /gen)
+  validatorBot: text("validator_bot").notNull().default(""),
+  validatorPrefix: text("validator_prefix").notNull().default(""),
+  validatorDelaySec: integer("validator_delay_sec").notNull().default(5),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 

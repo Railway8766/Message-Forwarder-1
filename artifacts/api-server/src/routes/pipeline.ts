@@ -152,12 +152,15 @@ router.get("/pipeline/config", async (_req, res): Promise<void> => {
     genDelaySec: config.genDelaySec,
     sendBatchToBot: config.sendBatchToBot ?? true,
     autoQueueChecker: config.autoQueueChecker ?? true,
+    validatorBot: config.validatorBot ?? "",
+    validatorPrefix: config.validatorPrefix ?? "",
+    validatorDelaySec: config.validatorDelaySec ?? 5,
     updatedAt: config.updatedAt.toISOString(),
   });
 });
 
 router.put("/pipeline/config", async (req, res): Promise<void> => {
-  const { generatorBot, destinationBot, batchSize, lineFilter, genDelaySec, sendBatchToBot, autoQueueChecker } =
+  const { generatorBot, destinationBot, batchSize, lineFilter, genDelaySec, sendBatchToBot, autoQueueChecker, validatorBot, validatorPrefix, validatorDelaySec } =
     req.body as {
       generatorBot?: string;
       destinationBot?: string;
@@ -166,6 +169,9 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
       genDelaySec?: number;
       sendBatchToBot?: boolean;
       autoQueueChecker?: boolean;
+      validatorBot?: string;
+      validatorPrefix?: string;
+      validatorDelaySec?: number;
     };
 
   if (!generatorBot || !destinationBot) {
@@ -199,6 +205,9 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
         genDelaySec: genDelaySec ?? existing.genDelaySec ?? 25,
         sendBatchToBot: sendBatchToBot ?? existing.sendBatchToBot ?? true,
         autoQueueChecker: autoQueueChecker ?? existing.autoQueueChecker ?? true,
+        validatorBot: validatorBot ?? existing.validatorBot ?? "",
+        validatorPrefix: validatorPrefix ?? existing.validatorPrefix ?? "",
+        validatorDelaySec: validatorDelaySec ?? existing.validatorDelaySec ?? 5,
       })
       .where(eq(pipelineConfigsTable.id, existing.id))
       .returning();
@@ -211,6 +220,9 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
       genDelaySec: updated.genDelaySec,
       sendBatchToBot: updated.sendBatchToBot ?? true,
       autoQueueChecker: updated.autoQueueChecker ?? true,
+      validatorBot: updated.validatorBot ?? "",
+      validatorPrefix: updated.validatorPrefix ?? "",
+      validatorDelaySec: updated.validatorDelaySec ?? 5,
       updatedAt: updated.updatedAt.toISOString(),
     });
   } else {
