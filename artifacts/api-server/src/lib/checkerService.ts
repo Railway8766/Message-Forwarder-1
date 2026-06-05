@@ -306,22 +306,33 @@ async function runCheckerSession(
     saveScreenshot(page, "03_after_login", slotId);
     logger.info({ slotId }, "Checker: logged in");
 
-    // ── STRIPE — click the SECOND option ─────────────────────────────────
-    const stripeLocator = page.locator(':is(button, div, li, a, span):has-text("STRIPE"), :is(button, div, li, a, span):has-text("Stripe")');
-    await stripeLocator.first().waitFor({ timeout: 15_000 });
-    const stripeCount = await stripeLocator.count();
-    logger.info({ slotId, stripeCount }, "Checker: STRIPE elements found");
+    // ── Select gateway via JS — bypass child-element click bubbling issue ────
+    // Wait for gateway overlay to appear
+    await page.waitForSelector('#gateway-overlay', { timeout: 15_000 });
     saveScreenshot(page, "04_before_stripe", slotId);
 
-    // Click second if available (index 1), else first
-    if (stripeCount >= 2) {
-      await stripeLocator.nth(1).click();
-    } else {
-      await stripeLocator.first().click();
-    }
-    await sleep(2_000);
+    // Call selectGateway() directly so the onclick fires on the correct element
+    const gwSelected = await page.evaluate(() => {
+      const fn = (window as any).selectGateway;
+      if (typeof fn === "function") { fn("stripe 1$"); return true; }
+      // Fallback: click the enabled gate-card directly
+      const card = document.querySelector<HTMLElement>(".gate-card:not(.disabled-gate)");
+      if (card) { card.click(); return true; }
+      return false;
+    });
+    if (!gwSelected) throw new Error("Could not select gateway");
+
+    // Wait for main-interface to become visible (selectGateway shows it)
+    await page.waitForFunction(
+      () => {
+        const el = document.getElementById("main-interface");
+        return el ? el.style.display !== "none" : false;
+      },
+      { timeout: 10_000 }
+    );
+    await sleep(500);
     saveScreenshot(page, "05_after_stripe", slotId);
-    logger.info({ slotId }, "Checker: STRIPE clicked");
+    logger.info({ slotId }, "Checker: gateway selected, main-interface visible");
 
     // ── Upload / paste ───────────────────────────────────────────────────
     const content   = lines.join("\n");
@@ -367,25 +378,27 @@ async function runCheckerSession(
     Object.assign(slots.get(slotId)!, { total: lines.length, checked: 0, lives: 0, dies: 0, unknown: 0 });
 
     // ── Poll ─────────────────────────────────────────────────────────────
+    let pollCount = 0;
     while (slots.get(slotId)!.status === "running") {
       await sleep(POLL_MS);
       if (page.isClosed()) throw new Error("Page closed unexpectedly");
+      pollCount++;
 
-      const livesText   = await getBoxText(page, "live", "Live", "Lives");
-      const diesText    = await getBoxText(page, "die", "Dead", "Dies");
-      const unknownText = await getBoxText(page, "unknown", "Error", "Unknown");
-
-      const livesLines   = parseBoxLines(livesText);
-      const diesLines    = parseBoxLines(diesText);
-      const unknownLines = parseBoxLines(unknownText);
+      const stats = await readCheckerStats(page);
 
       const s = slots.get(slotId)!;
-      s.lives   = livesLines.length;
-      s.dies    = diesLines.length;
-      s.unknown = unknownLines.length;
-      s.checked = s.lives + s.dies + s.unknown;
+      s.lives   = stats.lives;
+      s.dies    = stats.failed;
+      s.unknown = stats.ccn;
+      // Use site's own checked count if available, else sum
+      s.checked = stats.checked > 0 ? stats.checked : (s.lives + s.dies + s.unknown);
+      if (stats.total > 0 && s.total === 0) s.total = stats.total;
 
-      const newLives = livesLines.filter((l) => !sentLives.has(l));
+      logger.debug({ slotId, lives: s.lives, dies: s.dies, ccn: s.unknown, checked: s.checked, total: s.total }, "Checker: poll");
+
+      // Forward new live hits (lives-list + ccn-list) to Telegram
+      const hitLines = [...stats.livesLines, ...stats.ccnLines];
+      const newLives = hitLines.filter((l) => !sentLives.has(l));
       if (newLives.length > 0) {
         for (const l of newLives) sentLives.add(l);
         await sendLivesToSavedMessages(newLives, slotId, sessionId);
@@ -397,7 +410,7 @@ async function runCheckerSession(
       }).where(eq(checkerSessionsTable.id, sessionId));
 
       // Periodic screenshot every 10 polls (~20s)
-      if (s.checked % 10 === 0) saveScreenshot(page, `poll_${s.checked}`, slotId);
+      if (pollCount % 10 === 0) saveScreenshot(page, `poll_${pollCount}`, slotId);
 
       if (await isCheckerDone(page, s)) {
         saveScreenshot(page, "09_done", slotId);
@@ -456,63 +469,67 @@ async function runCheckerSession(
   }
 }
 
-// ── Page helpers ───────────────────────────────────────────────────────────
+// ── Page helpers — uses the real cyb0xcc DOM IDs ───────────────────────────
 
-async function getBoxText(page: any, ...keywords: string[]): Promise<string> {
-  for (const kw of keywords) {
-    try {
-      // Try various selector patterns from broad to narrow
-      const selectors = [
-        // Class-based
-        `[class*="${kw}" i] textarea`,
-        `[class*="${kw}" i] pre`,
-        `[class*="${kw}" i] [class*="result" i]`,
-        `[class*="${kw}" i] [class*="output" i]`,
-        // Heading-adjacent
-        `div:has(> :is(h1,h2,h3,h4,h5,span,label,p):has-text("${kw}")) textarea`,
-        `div:has(> :is(h1,h2,h3,h4,h5,span,label,p):has-text("${kw}")) pre`,
-        `section:has(:is(h1,h2,h3,h4,h5,span,label,p):has-text("${kw}")) textarea`,
-        `section:has(:is(h1,h2,h3,h4,h5,span,label,p):has-text("${kw}")) pre`,
-      ];
-      for (const sel of selectors) {
-        const el = page.locator(sel).first();
-        if (await el.count() > 0) {
-          const t = await el.textContent({ timeout: 2_000 }).catch(() => "");
-          if (t?.trim()) return t.trim();
-        }
-      }
-      // Last-resort: walk up from the heading text node
-      const heading = page.getByText(new RegExp(`^${kw}`, "i")).first();
-      if (await heading.count() > 0) {
-        for (const depth of ["ancestor::div[1]", "ancestor::div[2]", "ancestor::section[1]"]) {
-          const area = heading.locator(`xpath=${depth}`).locator("textarea, pre").first();
-          if (await area.count() > 0) {
-            const t = await area.textContent({ timeout: 2_000 }).catch(() => "");
-            if (t?.trim()) return t.trim();
-          }
-        }
-      }
-    } catch { /* next keyword */ }
-  }
-  return "";
-}
+/**
+ * Reads the current checker stats directly from the known DOM IDs.
+ * Returns { lives, ccn, failed, checked, total, livesLines, ccnLines }
+ */
+async function readCheckerStats(page: any): Promise<{
+  lives: number; ccn: number; failed: number;
+  checked: number; total: number;
+  livesLines: string[]; ccnLines: string[];
+}> {
+  return page.evaluate(() => {
+    const txt = (id: string) => (document.getElementById(id)?.textContent ?? "").trim();
+    const num = (id: string) => parseInt(txt(id)) || 0;
 
-function parseBoxLines(text: string): string[] {
-  return text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.length > 4 && /\d/.test(l)); // must have 5+ chars and contain a digit
+    // "0 / 5" format
+    const checkedRaw = txt("count-checked");
+    const checkedParts = checkedRaw.split("/").map((s: string) => parseInt(s.trim()) || 0);
+    const checked = checkedParts[0] ?? 0;
+    const total   = checkedParts[1] ?? 0;
+
+    // Card lines from result lists — each child element's text
+    const listLines = (id: string): string[] => {
+      const container = document.getElementById(id);
+      if (!container) return [];
+      return Array.from(container.children)
+        .map((el: Element) => (el.textContent ?? "").trim())
+        .filter((t: string) => t.length > 4);
+    };
+
+    return {
+      lives:  num("count-success"),
+      ccn:    num("count-ccn"),
+      failed: num("count-failed"),
+      checked,
+      total,
+      livesLines: listLines("lives-list"),
+      ccnLines:   listLines("ccn-list"),
+    };
+  }).catch(() => ({ lives: 0, ccn: 0, failed: 0, checked: 0, total: 0, livesLines: [], ccnLines: [] }));
 }
 
 async function isCheckerDone(page: any, slot: SlotState): Promise<boolean> {
   try {
-    // 1. Explicit done indicator
-    if (await page.locator('[class*="done" i], [class*="complete" i], [class*="finish" i]').count() > 0) return true;
-    // 2. Progress bar at 100%
-    const prog = await page.locator('[class*="progress" i], [role="progressbar"]').first()
-      .textContent({ timeout: 1_000 }).catch(() => "");
-    if (/100\s*%/.test(prog ?? "")) return true;
-    // 3. All lines accounted for (lives+dies+unknown == total)
+    // 1. Progress percent element = "100%"
+    const pct = await page.evaluate(() =>
+      (document.getElementById("progress-percent")?.textContent ?? "").trim()
+    ).catch(() => "");
+    if (/^100\s*%/.test(pct)) return true;
+
+    // 2. checkBtn back to non-stopping state (text changed from STOP to START)
+    const btnText = await page.evaluate(() =>
+      (document.getElementById("btnText")?.textContent ?? "").trim()
+    ).catch(() => "");
+    if (/start|check/i.test(btnText) && !/stop/i.test(btnText)) return true;
+
+    // 3. checked count >= total from count-checked element
+    const stats = await readCheckerStats(page);
+    if (stats.total > 0 && stats.checked >= stats.total) return true;
+
+    // 4. In-memory total matches
     if (slot.total > 0 && slot.checked >= slot.total) return true;
   } catch { /* ignore */ }
   return false;
