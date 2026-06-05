@@ -159,6 +159,13 @@ const pendingAuthSessions = new Map<string, PendingAuth>();
 
 let monitorClient: TelegramClient | null = null;
 let pipelineRunning = false;
+
+// ── Batch-ready hook (registered by index.ts to avoid circular deps) ──────────
+let _batchReadyHook: ((lines: string[]) => void) | null = null;
+export function registerBatchReadyHook(fn: (lines: string[]) => void): void {
+  _batchReadyHook = fn;
+}
+
 const FILES_PER_NAV = 2;
 let currentBatchId: number | null = null;
 let lineCount = 0;
@@ -880,6 +887,37 @@ async function shuffleBatchLinesRaw(batchId: number): Promise<void> {
 
 export async function sendBatchToDestination(batchId: number): Promise<void> {
   try {
+    const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+
+    const lines = await db
+      .select()
+      .from(batchLinesTable)
+      .where(eq(batchLinesTable.batchId, batchId))
+      .orderBy(batchLinesTable.sortOrder);
+
+    const lineContents = lines.map((l) => l.content);
+
+    // ── Auto-queue to checker (if enabled) ───────────────────────────────
+    if (config?.autoQueueChecker !== false && _batchReadyHook && lineContents.length > 0) {
+      try {
+        _batchReadyHook(lineContents);
+        logger.info({ batchId, count: lineContents.length }, "Batch auto-queued to checker");
+      } catch (hookErr) {
+        logger.warn({ err: hookErr }, "Batch-ready hook failed (non-fatal)");
+      }
+    }
+
+    // ── Send file to destination bot (if enabled) ─────────────────────────
+    if (config?.sendBatchToBot === false) {
+      logger.info({ batchId }, "sendBatchToBot=false — skipping Telegram file send");
+      await db
+        .update(batchesTable)
+        .set({ status: "sent", sentAt: new Date(), fileUrl: "skipped" })
+        .where(eq(batchesTable.id, batchId));
+      await logActivity("send", `Batch #${batchId} dispatch skipped (sendBatchToBot disabled)`);
+      return;
+    }
+
     const [session] = await db
       .select()
       .from(telegramSessionsTable)
@@ -887,15 +925,7 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
       .limit(1);
 
     if (!session) throw new Error("Not logged in to Telegram");
-
-    const [config] = await db.select().from(pipelineConfigsTable).limit(1);
     if (!config?.destinationBot) throw new Error("Destination bot not configured");
-
-    const lines = await db
-      .select()
-      .from(batchLinesTable)
-      .where(eq(batchLinesTable.batchId, batchId))
-      .orderBy(batchLinesTable.sortOrder);
 
     const { apiId, apiHash } = getApiCredentials();
     const plainSession = decryptSession(session.sessionString);
@@ -907,7 +937,7 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
     );
     await client.connect();
 
-    const content = lines.map((l) => l.content).join("\n");
+    const content = lineContents.join("\n");
     const fileName = `batch_${batchId}_${Date.now()}.txt`;
     const buffer = Buffer.from(content, "utf-8");
 
@@ -924,7 +954,6 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
       await logActivity("send", `Batch #${batchId} sent to ${config.destinationBot}`);
 
       // After file sent, wait 3 s then navigate the bot menu.
-      // Nav is serialized internally so rapid consecutive sends queue up safely.
       const destBotNav = config.destinationBot;
       void (async () => {
         await sleep(3_000);

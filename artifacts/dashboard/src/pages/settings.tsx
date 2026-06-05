@@ -20,6 +20,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/hooks/use-toast";
 import { Settings2, Save, Plus, Trash2, Radio, AlertTriangle, GitBranch, ChevronRight, RefreshCw, Play, RotateCcw, Clock, Info, Search, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
 const apiUrl = (path: string) => `${BASE}/api${path}`;
@@ -30,6 +31,8 @@ const configSchema = z.object({
   batchSize: z.coerce.number().min(10, "Minimum batch size is 10").max(10000, "Maximum batch size is 10000"),
   lineFilter: z.string().min(1, "Line filter pattern is required"),
   genDelaySec: z.coerce.number().min(1, "Minimum 1 second").max(300, "Maximum 300 seconds"),
+  sendBatchToBot: z.boolean().default(true),
+  autoQueueChecker: z.boolean().default(true),
 });
 
 const channelSchema = z.object({
@@ -759,6 +762,8 @@ export default function Settings() {
       batchSize: 500,
       lineFilter: "\\d{9,}",
       genDelaySec: 25,
+      sendBatchToBot: true,
+      autoQueueChecker: true,
     },
   });
 
@@ -775,6 +780,8 @@ export default function Settings() {
         batchSize: config.batchSize,
         lineFilter: config.lineFilter,
         genDelaySec: (config as any).genDelaySec ?? 25,
+        sendBatchToBot: (config as any).sendBatchToBot ?? true,
+        autoQueueChecker: (config as any).autoQueueChecker ?? true,
       });
     }
   }, [config, form]);
@@ -1080,6 +1087,45 @@ export default function Settings() {
                           Wait time before each <code className="bg-muted/30 px-1">/gen</code> send. Lower = faster, but risks rate-limits. Default: 25 s.
                         </FormDescription>
                         <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                {/* Batch dispatch toggles */}
+                <div className="border border-border/30 bg-muted/5 p-4 space-y-4">
+                  <p className="text-xs uppercase text-muted-foreground tracking-wider font-semibold">Batch Dispatch Options</p>
+                  <FormField
+                    control={form.control}
+                    name="sendBatchToBot"
+                    render={({ field }) => (
+                      <FormItem className="flex items-center justify-between gap-4">
+                        <div className="space-y-0.5">
+                          <FormLabel className="text-sm">Send batch file to bot</FormLabel>
+                          <FormDescription className="text-xs text-muted-foreground">
+                            When ON, completed batches are sent as .txt to the destination bot via Telegram. Turn OFF to skip the bot send.
+                          </FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="autoQueueChecker"
+                    render={({ field }) => (
+                      <FormItem className="flex items-center justify-between gap-4">
+                        <div className="space-y-0.5">
+                          <FormLabel className="text-sm">Auto-queue batches to checker</FormLabel>
+                          <FormDescription className="text-xs text-muted-foreground">
+                            When ON, completed batches are automatically queued into the web checker for live/dead checking.
+                          </FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
                       </FormItem>
                     )}
                   />

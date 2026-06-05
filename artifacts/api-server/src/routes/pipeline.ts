@@ -150,18 +150,22 @@ router.get("/pipeline/config", async (_req, res): Promise<void> => {
     batchSize: config.batchSize,
     lineFilter: config.lineFilter,
     genDelaySec: config.genDelaySec,
+    sendBatchToBot: config.sendBatchToBot ?? true,
+    autoQueueChecker: config.autoQueueChecker ?? true,
     updatedAt: config.updatedAt.toISOString(),
   });
 });
 
 router.put("/pipeline/config", async (req, res): Promise<void> => {
-  const { generatorBot, destinationBot, batchSize, lineFilter, genDelaySec } =
+  const { generatorBot, destinationBot, batchSize, lineFilter, genDelaySec, sendBatchToBot, autoQueueChecker } =
     req.body as {
       generatorBot?: string;
       destinationBot?: string;
       batchSize?: number;
       lineFilter?: string;
       genDelaySec?: number;
+      sendBatchToBot?: boolean;
+      autoQueueChecker?: boolean;
     };
 
   if (!generatorBot || !destinationBot) {
@@ -193,6 +197,8 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
         batchSize: batchSize ?? 400,
         lineFilter: lineFilter ?? existing.lineFilter,
         genDelaySec: genDelaySec ?? existing.genDelaySec ?? 25,
+        sendBatchToBot: sendBatchToBot ?? existing.sendBatchToBot ?? true,
+        autoQueueChecker: autoQueueChecker ?? existing.autoQueueChecker ?? true,
       })
       .where(eq(pipelineConfigsTable.id, existing.id))
       .returning();
@@ -203,6 +209,8 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
       batchSize: updated.batchSize,
       lineFilter: updated.lineFilter,
       genDelaySec: updated.genDelaySec,
+      sendBatchToBot: updated.sendBatchToBot ?? true,
+      autoQueueChecker: updated.autoQueueChecker ?? true,
       updatedAt: updated.updatedAt.toISOString(),
     });
   } else {

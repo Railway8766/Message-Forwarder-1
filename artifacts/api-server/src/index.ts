@@ -1,6 +1,7 @@
 import app from "./app";
 import { logger } from "./lib/logger";
-import { initCheckerSlots } from "./lib/checkerService.js";
+import { initCheckerSlots, queueLinesForChecking } from "./lib/checkerService.js";
+import { registerBatchReadyHook } from "./lib/pipelineService.js";
 
 const rawPort = process.env["PORT"];
 
@@ -24,4 +25,10 @@ app.listen(port, (err) => {
 
   logger.info({ port }, "Server listening");
   initCheckerSlots().catch((e) => logger.warn({ err: e }, "Checker slot init failed (non-fatal)"));
+  // Wire batch-complete → checker queue (avoids circular import between services)
+  registerBatchReadyHook((lines) => {
+    queueLinesForChecking(lines).catch((err) =>
+      logger.warn({ err }, "Auto-queue batch to checker failed (non-fatal)")
+    );
+  });
 });

@@ -1,4 +1,4 @@
-import { pgTable, text, serial, timestamp, integer, real, bigint } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, timestamp, integer, real, bigint, boolean } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
@@ -21,6 +21,9 @@ export const pipelineConfigsTable = pgTable("pipeline_configs", {
   pendingBatchQueue: text("pending_batch_queue").notNull().default("[]"),
   sessionStartedAt: bigint("session_started_at", { mode: "number" }),
   sessionDurationSec: integer("session_duration_sec").notNull().default(0),
+  // Batch dispatch toggles
+  sendBatchToBot: boolean("send_batch_to_bot").notNull().default(true),
+  autoQueueChecker: boolean("auto_queue_checker").notNull().default(true),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 
