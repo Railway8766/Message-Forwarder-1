@@ -1,2 +1,4 @@
 - [Telegram pipeline digit thresholds](telegram-pipeline.md) — source extraction is 16+ digits, gen-bot response capture is 9+ digits; two distinct rules, don't conflate.
 - [JSX brace/regex gotcha](telegram-pipeline.md) — never put `{16,}` or template literals with `{}` in JSX text; Babel/Vite parse-errors. Use a plain JS string expression.
+- [Playwright Chromium on NixOS](playwright-chromium-nixos.md) — bundled headless shell missing libglib/libX11 etc; install nix `chromium` package and pass executablePath to chromium.launch().
+- [cyb0xcc checker automation](cyb0xcc-checker.md) — site-specific selectors, hidden checkBtn needs JS dispatch, 12 STRIPE elements (nth(1)=stripe 1$), file input on checker panel.

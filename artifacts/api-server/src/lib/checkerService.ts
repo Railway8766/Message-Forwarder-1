@@ -5,6 +5,9 @@
  */
 
 import { chromium, Browser } from "playwright";
+import { execSync } from "child_process";
+import * as fs from "fs";
+import * as path from "path";
 import { db } from "@workspace/db";
 import {
   checkerSlotsTable,
@@ -20,10 +23,14 @@ import { logger } from "./logger.js";
 import { getApiCredentials, decryptSession } from "./pipelineService.js";
 
 // ── Constants ──────────────────────────────────────────────────────────────
-const SITE_URL  = "https://cyb0xcc.vercel.app";
-const SITE_PASS = "CYB0X2026";
-const MAX_SLOTS = 4;
-const POLL_MS   = 2_000;
+const SITE_URL   = "https://cyb0xcc.vercel.app";
+const SITE_PASS  = "CYB0X2026";
+const MAX_SLOTS  = 4;
+const POLL_MS    = 2_000;
+const SS_DIR     = "/tmp/checker_ss";
+const CHROMIUM_PATH = (() => {
+  try { return execSync("which chromium", { encoding: "utf8" }).trim(); } catch { return ""; }
+})();
 
 // ── Builtin proxy list (seeded on first startup) ───────────────────────────
 const BUILTIN_PROXIES = [
@@ -217,21 +224,31 @@ async function ensureBrowser(): Promise<Browser> {
     throw new Error("Browser launch timed out");
   }
 
-  if (!process.env["PLAYWRIGHT_BROWSERS_PATH"]) {
-    process.env["PLAYWRIGHT_BROWSERS_PATH"] = "/home/runner/.cache/ms-playwright";
-  }
-
   browserLaunching = true;
   try {
-    browser = await chromium.launch({
+    const launchOpts: Parameters<typeof chromium.launch>[0] = {
       headless: true,
-      args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--single-process"],
-    });
+      args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+    };
+    // Prefer system chromium (has all native libs via Nix) over bundled headless shell
+    if (CHROMIUM_PATH) {
+      (launchOpts as any).executablePath = CHROMIUM_PATH;
+      logger.info({ executablePath: CHROMIUM_PATH }, "Checker: using system Chromium");
+    }
+    browser = await chromium.launch(launchOpts);
     logger.info("Checker: Chromium launched");
     return browser;
   } finally {
     browserLaunching = false;
   }
+}
+
+function saveScreenshot(page: any, label: string, slotId: number): void {
+  try {
+    fs.mkdirSync(SS_DIR, { recursive: true });
+    const file = path.join(SS_DIR, `slot${slotId}_${label}_${Date.now()}.png`);
+    page.screenshot({ path: file, fullPage: true }).catch(() => {});
+  } catch { /* non-fatal */ }
 }
 
 function sleep(ms: number) { return new Promise<void>((r) => setTimeout(r, ms)); }
@@ -269,31 +286,79 @@ async function runCheckerSession(
 
   try {
     // ── Login ────────────────────────────────────────────────────────────
-    logger.info({ slotId, sessionId, proxy: proxyEntry?.label ?? "direct" }, "Checker: navigating");
-    await page.goto(SITE_URL, { waitUntil: "networkidle", timeout: 30_000 });
+    logger.info({ slotId, sessionId, proxy: proxyEntry?.label ?? "direct" }, "Checker: navigating to site");
+    await page.goto(SITE_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await sleep(1_500);
+    saveScreenshot(page, "01_loaded", slotId);
 
-    await page.fill('input[type="password"], input[placeholder*="Password" i]', SITE_PASS);
-    await page.click('button:has-text("UNLOCK"), button:has-text("Unlock")');
-    await page.waitForLoadState("networkidle", { timeout: 15_000 });
+    // Fill password — try both placeholder and type selectors
+    const pwInput = page.locator('input[type="password"]').first();
+    if (await pwInput.count() > 0) {
+      await pwInput.fill(SITE_PASS);
+    } else {
+      await page.locator('input[placeholder*="pass" i], input[placeholder*="key" i]').first().fill(SITE_PASS);
+    }
+    saveScreenshot(page, "02_password_filled", slotId);
+
+    await page.locator('button:has-text("UNLOCK"), button:has-text("Unlock"), button[type="submit"]').first().click();
+    await page.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+    await sleep(2_000);
+    saveScreenshot(page, "03_after_login", slotId);
     logger.info({ slotId }, "Checker: logged in");
 
-    // ── STRIPE ───────────────────────────────────────────────────────────
-    await page.waitForSelector(':is(button, div, a):has-text("STRIPE")', { timeout: 15_000 });
-    await page.click(':is(button, div, a):has-text("STRIPE")');
-    await page.waitForLoadState("networkidle", { timeout: 10_000 });
+    // ── STRIPE — click the SECOND option ─────────────────────────────────
+    const stripeLocator = page.locator(':is(button, div, li, a, span):has-text("STRIPE"), :is(button, div, li, a, span):has-text("Stripe")');
+    await stripeLocator.first().waitFor({ timeout: 15_000 });
+    const stripeCount = await stripeLocator.count();
+    logger.info({ slotId, stripeCount }, "Checker: STRIPE elements found");
+    saveScreenshot(page, "04_before_stripe", slotId);
+
+    // Click second if available (index 1), else first
+    if (stripeCount >= 2) {
+      await stripeLocator.nth(1).click();
+    } else {
+      await stripeLocator.first().click();
+    }
+    await sleep(2_000);
+    saveScreenshot(page, "05_after_stripe", slotId);
     logger.info({ slotId }, "Checker: STRIPE clicked");
 
     // ── Upload / paste ───────────────────────────────────────────────────
     const content   = lines.join("\n");
+    saveScreenshot(page, "06_before_upload", slotId);
+
     const fileInput = page.locator('input[type="file"]').first();
     if (await fileInput.count() > 0) {
       await fileInput.setInputFiles({ name: `session_${sessionId}.txt`, mimeType: "text/plain", buffer: Buffer.from(content) });
+      logger.info({ slotId }, "Checker: file uploaded");
     } else {
-      await page.locator("textarea").first().fill(content);
+      const ta = page.locator("textarea").first();
+      await ta.waitFor({ timeout: 10_000 });
+      await ta.fill(content);
+      logger.info({ slotId }, "Checker: pasted to textarea");
     }
+    await sleep(1_000);
+    saveScreenshot(page, "07_after_upload", slotId);
 
     // ── Start ────────────────────────────────────────────────────────────
-    await page.click(':is(button):has-text("Start"), :is(button):has-text("Start Checking"), :is(button):has-text("CHECK")');
+    // #checkBtn may have display:none — use JS dispatch to bypass CSS visibility
+    saveScreenshot(page, "07b_pre_start", slotId);
+    const clicked = await page.evaluate(() => {
+      // Try by ID first
+      const byId = document.getElementById("checkBtn") as HTMLElement | null;
+      if (byId) { byId.click(); return "checkBtn"; }
+      // Fallback: any button with start-like text
+      const all = Array.from(document.querySelectorAll("button")) as HTMLButtonElement[];
+      const startBtn = all.find((b) =>
+        /^(start|check|run)/i.test((b.textContent ?? "").trim())
+      );
+      if (startBtn) { startBtn.click(); return startBtn.textContent?.trim() ?? "unknown"; }
+      return null;
+    });
+    if (!clicked) throw new Error("Cannot find Start/Check button on page (JS dispatch)");
+    logger.info({ slotId, clicked }, "Checker: JS-dispatched click on start button");
+    await sleep(2_000);
+    saveScreenshot(page, "08_after_start", slotId);
     logger.info({ slotId }, "Checker: started");
 
     await db.update(checkerSessionsTable).set({ status: "running", startedAt: new Date(), totalCount: lines.length })
@@ -331,7 +396,11 @@ async function runCheckerSession(
         checkedCount: s.checked, livesData: JSON.stringify([...sentLives]),
       }).where(eq(checkerSessionsTable.id, sessionId));
 
-      if (await isCheckerDone(page)) {
+      // Periodic screenshot every 10 polls (~20s)
+      if (s.checked % 10 === 0) saveScreenshot(page, `poll_${s.checked}`, slotId);
+
+      if (await isCheckerDone(page, s)) {
+        saveScreenshot(page, "09_done", slotId);
         logger.info({ slotId, lives: s.lives, dies: s.dies }, "Checker: done");
         break;
       }
@@ -392,25 +461,35 @@ async function runCheckerSession(
 async function getBoxText(page: any, ...keywords: string[]): Promise<string> {
   for (const kw of keywords) {
     try {
-      for (const sel of [
+      // Try various selector patterns from broad to narrow
+      const selectors = [
+        // Class-based
         `[class*="${kw}" i] textarea`,
         `[class*="${kw}" i] pre`,
-        `div:has(> :is(h2,h3,h4,span,label):has-text("${kw}")) textarea`,
-        `div:has(> :is(h2,h3,h4,span,label):has-text("${kw}")) pre`,
-      ]) {
+        `[class*="${kw}" i] [class*="result" i]`,
+        `[class*="${kw}" i] [class*="output" i]`,
+        // Heading-adjacent
+        `div:has(> :is(h1,h2,h3,h4,h5,span,label,p):has-text("${kw}")) textarea`,
+        `div:has(> :is(h1,h2,h3,h4,h5,span,label,p):has-text("${kw}")) pre`,
+        `section:has(:is(h1,h2,h3,h4,h5,span,label,p):has-text("${kw}")) textarea`,
+        `section:has(:is(h1,h2,h3,h4,h5,span,label,p):has-text("${kw}")) pre`,
+      ];
+      for (const sel of selectors) {
         const el = page.locator(sel).first();
         if (await el.count() > 0) {
           const t = await el.textContent({ timeout: 2_000 }).catch(() => "");
           if (t?.trim()) return t.trim();
         }
       }
-      // fallback: parent of heading
+      // Last-resort: walk up from the heading text node
       const heading = page.getByText(new RegExp(`^${kw}`, "i")).first();
       if (await heading.count() > 0) {
-        const area = heading.locator("xpath=ancestor::div[1]").locator("textarea, pre").first();
-        if (await area.count() > 0) {
-          const t = await area.textContent({ timeout: 2_000 }).catch(() => "");
-          if (t?.trim()) return t.trim();
+        for (const depth of ["ancestor::div[1]", "ancestor::div[2]", "ancestor::section[1]"]) {
+          const area = heading.locator(`xpath=${depth}`).locator("textarea, pre").first();
+          if (await area.count() > 0) {
+            const t = await area.textContent({ timeout: 2_000 }).catch(() => "");
+            if (t?.trim()) return t.trim();
+          }
         }
       }
     } catch { /* next keyword */ }
@@ -419,14 +498,22 @@ async function getBoxText(page: any, ...keywords: string[]): Promise<string> {
 }
 
 function parseBoxLines(text: string): string[] {
-  return text.split("\n").map((l) => l.trim()).filter((l) => l.length > 0 && /[\d|@]/.test(l));
+  return text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 4 && /\d/.test(l)); // must have 5+ chars and contain a digit
 }
 
-async function isCheckerDone(page: any): Promise<boolean> {
+async function isCheckerDone(page: any, slot: SlotState): Promise<boolean> {
   try {
-    if (await page.locator(':is(button):has-text("Done"), :is(button):has-text("Finished"), [class*="done" i]').count() > 0) return true;
-    const prog = await page.locator('[class*="progress" i]').first().textContent({ timeout: 1_000 }).catch(() => "");
+    // 1. Explicit done indicator
+    if (await page.locator('[class*="done" i], [class*="complete" i], [class*="finish" i]').count() > 0) return true;
+    // 2. Progress bar at 100%
+    const prog = await page.locator('[class*="progress" i], [role="progressbar"]').first()
+      .textContent({ timeout: 1_000 }).catch(() => "");
     if (/100\s*%/.test(prog ?? "")) return true;
+    // 3. All lines accounted for (lives+dies+unknown == total)
+    if (slot.total > 0 && slot.checked >= slot.total) return true;
   } catch { /* ignore */ }
   return false;
 }

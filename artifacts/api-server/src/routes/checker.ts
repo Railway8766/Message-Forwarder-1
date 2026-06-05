@@ -111,4 +111,31 @@ router.post("/checker/proxies/:id/reset-fails", async (req, res): Promise<void> 
   } catch (err) { res.status(500).json({ error: String(err) }); }
 });
 
+// ── Debug screenshots ─────────────────────────────────────────────────────
+router.get("/checker/screenshots", (_req, res): void => {
+  try {
+    const dir = "/tmp/checker_ss";
+    const fs = require("fs") as typeof import("fs");
+    if (!fs.existsSync(dir)) { res.json([]); return; }
+    const files = fs.readdirSync(dir)
+      .filter((f: string) => f.endsWith(".png"))
+      .sort()
+      .reverse()
+      .slice(0, 40)
+      .map((f: string) => ({ name: f, url: `/api/checker/screenshots/${f}` }));
+    res.json(files);
+  } catch (err) { res.status(500).json({ error: String(err) }); }
+});
+
+router.get("/checker/screenshots/:name", (req, res): void => {
+  try {
+    const fs = require("fs") as typeof import("fs");
+    const p = require("path") as typeof import("path");
+    const file = p.join("/tmp/checker_ss", req.params.name);
+    if (!fs.existsSync(file)) { res.status(404).json({ error: "not found" }); return; }
+    res.setHeader("Content-Type", "image/png");
+    res.send(fs.readFileSync(file));
+  } catch (err) { res.status(500).json({ error: String(err) }); }
+});
+
 export default router;
