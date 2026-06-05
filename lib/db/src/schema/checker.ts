@@ -1,4 +1,4 @@
-import { pgTable, serial, integer, text, timestamp, real } from "drizzle-orm/pg-core";
+import { pgTable, serial, integer, text, timestamp } from "drizzle-orm/pg-core";
 
 export const checkerSlotsTable = pgTable("checker_slots", {
   id: serial("id").primaryKey(),
@@ -28,5 +28,17 @@ export const checkerSessionsTable = pgTable("checker_sessions", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const proxyPoolTable = pgTable("proxy_pool", {
+  id: serial("id").primaryKey(),
+  label: text("label").notNull(),
+  server: text("server").notNull(),
+  username: text("username"),
+  password: text("password"),
+  active: text("active").notNull().default("yes"),
+  failCount: integer("fail_count").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type CheckerSlot = typeof checkerSlotsTable.$inferSelect;
 export type CheckerSession = typeof checkerSessionsTable.$inferSelect;
+export type ProxyPoolEntry = typeof proxyPoolTable.$inferSelect;

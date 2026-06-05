@@ -6,92 +6,109 @@ import {
   queueLinesForChecking,
   stopSlot,
   updateSlotProxy,
+  importProxies,
+  getProxyPool,
+  deleteProxy,
+  resetProxyFailCount,
+  parseProxyLine,
 } from "../lib/checkerService.js";
 
 const router: IRouter = Router();
 
-// ── Status ────────────────────────────────────────────────────────────────
+// ── Status ─────────────────────────────────────────────────────────────────
 
 router.get("/checker/status", (_req, res): void => {
-  try {
-    res.json(getCheckerStatus());
-  } catch (err) {
-    res.status(500).json({ error: String(err) });
-  }
+  try { res.json(getCheckerStatus()); }
+  catch (err) { res.status(500).json({ error: String(err) }); }
 });
 
-router.get("/checker/sessions", async (_req, res): Promise<void> => {
+router.get("/checker/sessions", async (req, res): Promise<void> => {
   try {
-    const limit = Number(_req.query.limit ?? 20);
-    const sessions = await getCheckerSessions(limit);
-    res.json(sessions);
-  } catch (err) {
-    res.status(500).json({ error: String(err) });
-  }
+    const limit = Math.min(Number(req.query.limit ?? 30), 100);
+    res.json(await getCheckerSessions(limit));
+  } catch (err) { res.status(500).json({ error: String(err) }); }
 });
 
-// ── Queue management ──────────────────────────────────────────────────────
+// ── Queue ──────────────────────────────────────────────────────────────────
 
 router.post("/checker/queue-batch/:batchId", async (req, res): Promise<void> => {
   try {
     const batchId = Number(req.params.batchId);
     await queueBatchForChecking(batchId);
-    res.json({ ok: true, message: `Batch #${batchId} queued for checking` });
-  } catch (err) {
-    res.status(500).json({ error: String(err) });
-  }
+    res.json({ ok: true, message: `Batch #${batchId} queued` });
+  } catch (err) { res.status(500).json({ error: String(err) }); }
 });
 
 router.post("/checker/queue-lines", async (req, res): Promise<void> => {
   try {
     const { lines } = req.body as { lines: string[] };
     if (!Array.isArray(lines) || lines.length === 0) {
-      res.status(400).json({ error: "lines must be a non-empty array" });
-      return;
+      res.status(400).json({ error: "lines must be a non-empty array" }); return;
     }
     await queueLinesForChecking(lines.map(String));
     res.json({ ok: true, queued: lines.length });
-  } catch (err) {
-    res.status(500).json({ error: String(err) });
-  }
+  } catch (err) { res.status(500).json({ error: String(err) }); }
 });
 
-// ── Slot control ──────────────────────────────────────────────────────────
+// ── Slot control ───────────────────────────────────────────────────────────
 
 router.post("/checker/slots/:id/stop", (req, res): void => {
-  try {
-    const slotId = Number(req.params.id);
-    if (slotId < 1 || slotId > 4) { res.status(400).json({ error: "Slot 1–4 only" }); return; }
-    stopSlot(slotId);
-    res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ error: String(err) });
-  }
+  const slotId = Number(req.params.id);
+  if (slotId < 1 || slotId > 4) { res.status(400).json({ error: "Slot 1–4 only" }); return; }
+  stopSlot(slotId);
+  res.json({ ok: true });
 });
 
 router.put("/checker/slots/:id/proxy", async (req, res): Promise<void> => {
   try {
     const slotId = Number(req.params.id);
     if (slotId < 1 || slotId > 4) { res.status(400).json({ error: "Slot 1–4 only" }); return; }
-
     const { proxyServer, proxyUsername, proxyPassword, name } = req.body as {
-      proxyServer?: string | null;
-      proxyUsername?: string | null;
-      proxyPassword?: string | null;
-      name?: string;
+      proxyServer?: string | null; proxyUsername?: string | null; proxyPassword?: string | null; name?: string;
     };
-
-    await updateSlotProxy(
-      slotId,
-      proxyServer ?? null,
-      proxyUsername ?? null,
-      proxyPassword ?? null,
-      name,
-    );
+    await updateSlotProxy(slotId, proxyServer ?? null, proxyUsername ?? null, proxyPassword ?? null, name);
     res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ error: String(err) });
-  }
+  } catch (err) { res.status(500).json({ error: String(err) }); }
+});
+
+// ── Proxy pool ─────────────────────────────────────────────────────────────
+
+router.get("/checker/proxies", async (_req, res): Promise<void> => {
+  try { res.json(await getProxyPool()); }
+  catch (err) { res.status(500).json({ error: String(err) }); }
+});
+
+router.post("/checker/proxies/import", async (req, res): Promise<void> => {
+  try {
+    const { raw } = req.body as { raw: string };
+    if (!raw?.trim()) { res.status(400).json({ error: "raw must be a non-empty string" }); return; }
+    const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
+    const result = await importProxies(lines);
+    res.json(result);
+  } catch (err) { res.status(500).json({ error: String(err) }); }
+});
+
+router.post("/checker/proxies/parse-preview", (req, res): void => {
+  try {
+    const { raw } = req.body as { raw: string };
+    const lines = (raw ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+    const preview = lines.map((l) => ({ raw: l, parsed: parseProxyLine(l) }));
+    res.json(preview);
+  } catch (err) { res.status(500).json({ error: String(err) }); }
+});
+
+router.delete("/checker/proxies/:id", async (req, res): Promise<void> => {
+  try {
+    await deleteProxy(Number(req.params.id));
+    res.json({ ok: true });
+  } catch (err) { res.status(500).json({ error: String(err) }); }
+});
+
+router.post("/checker/proxies/:id/reset-fails", async (req, res): Promise<void> => {
+  try {
+    await resetProxyFailCount(Number(req.params.id));
+    res.json({ ok: true });
+  } catch (err) { res.status(500).json({ error: String(err) }); }
 });
 
 export default router;
