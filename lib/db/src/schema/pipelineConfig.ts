@@ -12,6 +12,8 @@ export const pipelineConfigsTable = pgTable("pipeline_configs", {
   navClickPath: text("nav_click_path").notNull().default("[0,1,0,3,0]"),
   navPathLabels: text("nav_path_labels").notNull().default('["STRIKE — Check Cards","Other Gates","Stripe","User SK Tools","SK $1 + Refund"]'),
   filesPerNav: integer("files_per_nav").notNull().default(2),
+  // Re-capture keywords (JSON array of strings)
+  recaptureKeywords: text("recapture_keywords").notNull().default("[]"),
   // Session queue settings
   couponsPerSecond: real("coupons_per_second").notNull().default(1.0),
   sessionCooldownSec: integer("session_cooldown_sec").notNull().default(120),

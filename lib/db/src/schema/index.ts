@@ -5,3 +5,5 @@ export * from "./activityLog";
 export * from "./usedPrefix";
 export * from "./sourceChannel";
 export * from "./processedMessage";
+export * from "./hit";
+export * from "./scannedBotFile";

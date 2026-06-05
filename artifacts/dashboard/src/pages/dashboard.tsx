@@ -4,7 +4,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Play, Square, Trash2, Activity, Database, Zap, Terminal, Clock, ListOrdered, SkipForward, XCircle } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Play, Square, Trash2, Activity, Database, Zap, Terminal, Clock, ListOrdered, SkipForward, XCircle, AlertCircle, Copy, ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { format } from "date-fns";
 import { Spinner } from "@/components/ui/spinner";
@@ -180,6 +181,190 @@ function SessionQueueWidget() {
   );
 }
 
+// ── Hits Panel ────────────────────────────────────────────────────────────────
+
+interface Hit {
+  id: number;
+  rawMessage: string;
+  extractedLines: string; // JSON
+  sourceMessageId: number | null;
+  dismissed: string;
+  createdAt: string;
+}
+
+function HitsPanel() {
+  const [hits, setHits] = useState<Hit[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [expanded, setExpanded] = useState<Record<number, boolean>>({});
+
+  const fetchHits = useCallback(async () => {
+    try {
+      setLoading(true);
+      const r = await fetch(apiUrl("/hits"));
+      if (r.ok) setHits(await r.json());
+    } catch { /* ignore */ }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { fetchHits(); }, [fetchHits]);
+  useEffect(() => {
+    const t = setInterval(fetchHits, 10_000);
+    return () => clearInterval(t);
+  }, [fetchHits]);
+
+  const dismiss = async (id: number) => {
+    await fetch(apiUrl(`/hits/${id}/dismiss`), { method: "POST" });
+    setHits((prev) => prev.map((h) => h.id === id ? { ...h, dismissed: "yes" } : h));
+  };
+
+  const del = async (id: number) => {
+    await fetch(apiUrl(`/hits/${id}`), { method: "DELETE" });
+    setHits((prev) => prev.filter((h) => h.id !== id));
+  };
+
+  const copyText = (text: string) => {
+    navigator.clipboard.writeText(text).then(
+      () => toast({ title: "Copied to clipboard" }),
+      () => toast({ title: "Copy failed", variant: "destructive" })
+    );
+  };
+
+  const active = hits.filter((h) => h.dismissed !== "yes");
+  const dismissed = hits.filter((h) => h.dismissed === "yes");
+
+  return (
+    <Card className={`border ${active.length > 0 ? "border-orange-500/60 bg-orange-950/10" : "border-border/50 bg-card/50"}`}>
+      <CardHeader className="pb-3 border-b border-border/20">
+        <CardTitle className="text-sm uppercase tracking-widest flex items-center gap-2">
+          <AlertCircle className={`w-4 h-4 ${active.length > 0 ? "text-orange-400 animate-pulse" : "text-muted-foreground"}`} />
+          Hit Detector — CHARGED
+          {active.length > 0 && (
+            <Badge className="ml-1 bg-orange-500 text-white text-xs font-bold px-2">
+              {active.length} NEW
+            </Badge>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto text-xs text-muted-foreground"
+            onClick={fetchHits}
+            disabled={loading}
+          >
+            {loading ? <Spinner /> : <RefreshCw className="w-3 h-3" />}
+          </Button>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="pt-4 space-y-3">
+        {active.length === 0 && dismissed.length === 0 && (
+          <p className="text-xs text-muted-foreground text-center py-4">
+            No CHARGED hits detected yet. Pipeline will alert here automatically.
+          </p>
+        )}
+
+        {/* Active hits */}
+        {active.map((hit) => {
+          const lines: string[] = (() => { try { return JSON.parse(hit.extractedLines); } catch { return []; } })();
+          const isOpen = expanded[hit.id] ?? true;
+          return (
+            <div key={hit.id} className="border border-orange-500/40 bg-orange-950/20 rounded-sm p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                  <span className="text-xs font-bold text-orange-300 uppercase tracking-wider">
+                    Hit #{hit.id}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {format(new Date(hit.createdAt), "MMM d HH:mm:ss")}
+                  </span>
+                  {hit.sourceMessageId && (
+                    <span className="text-xs text-muted-foreground">msg#{hit.sourceMessageId}</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-xs text-muted-foreground"
+                    onClick={() => setExpanded((p) => ({ ...p, [hit.id]: !isOpen }))}
+                  >
+                    {isOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => copyText(hit.rawMessage)}
+                  >
+                    <Copy className="w-3 h-3 mr-1" /> Copy
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-xs text-muted-foreground"
+                    onClick={() => dismiss(hit.id)}
+                  >
+                    Dismiss
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-xs text-red-400 hover:text-red-300"
+                    onClick={() => del(hit.id)}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </Button>
+                </div>
+              </div>
+
+              {isOpen && (
+                <>
+                  {/* Full raw message */}
+                  <div className="bg-black/40 rounded-sm p-2">
+                    <pre className="text-xs text-green-300 whitespace-pre-wrap break-all leading-relaxed max-h-40 overflow-y-auto">
+                      {hit.rawMessage}
+                    </pre>
+                  </div>
+
+                  {/* Extracted digit lines */}
+                  {lines.length > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-xs text-muted-foreground uppercase tracking-wider">
+                        Extracted Data Lines ({lines.length})
+                      </p>
+                      {lines.map((l, i) => (
+                        <div key={i} className="flex items-center gap-2 group">
+                          <code className="text-xs text-yellow-300 bg-black/30 px-2 py-0.5 rounded-sm flex-1 break-all font-mono">
+                            {l}
+                          </code>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-5 px-1.5 opacity-0 group-hover:opacity-100 transition-opacity"
+                            onClick={() => copyText(l)}
+                          >
+                            <Copy className="w-2.5 h-2.5" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
+
+        {/* Dismissed count */}
+        {dismissed.length > 0 && (
+          <p className="text-xs text-muted-foreground text-center pt-1">
+            {dismissed.length} dismissed hit(s) hidden
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function Dashboard() {
   const { data: status } = useGetPipelineStatus({ query: { refetchInterval: 3000, queryKey: getGetPipelineStatusQueryKey() } });
   const { data: activities } = useListActivity({ limit: 50 }, { query: { refetchInterval: 3000, queryKey: getListActivityQueryKey({ limit: 50 }) } });
@@ -218,6 +403,8 @@ export default function Dashboard() {
       case "batch_complete": return "text-yellow-400";
       case "session": return "text-purple-400";
       case "queue": return "text-cyan-400";
+      case "hit": return "text-orange-400 font-bold";
+      case "recapture": return "text-teal-400";
       case "error": return "text-red-400";
       default: return "text-muted-foreground";
     }
@@ -327,6 +514,9 @@ export default function Dashboard() {
 
       {/* Session queue widget */}
       <SessionQueueWidget />
+
+      {/* CHARGED hit detector */}
+      <HitsPanel />
 
       <Card className="bg-[#05090c] border-border/30 overflow-hidden">
         <CardHeader className="border-b border-border/20 bg-card/30">

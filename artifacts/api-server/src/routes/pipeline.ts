@@ -22,7 +22,13 @@ import {
   skipSessionTimer,
   clearSessionQueue,
   updateSessionConfig,
+  getHits,
+  dismissHit,
+  getRecaptureKeywords,
+  setRecaptureKeywords,
+  scanHistoricalBotFiles,
 } from "../lib/pipelineService.js";
+import { hitsTable } from "@workspace/db";
 
 const router: IRouter = Router();
 
@@ -466,6 +472,71 @@ router.post("/admin/reset-all", async (_req, res): Promise<void> => {
     await tx.delete(activityLogTable);
   });
   res.json({ ok: true });
+});
+
+// ── Hits (CHARGED detection) ──────────────────────────────────────────────────
+
+router.get("/hits", async (_req, res): Promise<void> => {
+  try {
+    const hits = await getHits(100);
+    res.json(hits);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+router.post("/hits/:id/dismiss", async (req, res): Promise<void> => {
+  try {
+    await dismissHit(Number(req.params.id));
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+router.delete("/hits/:id", async (req, res): Promise<void> => {
+  try {
+    await db.delete(hitsTable).where(eq(hitsTable.id, Number(req.params.id)));
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// ── Re-capture keywords ───────────────────────────────────────────────────────
+
+router.get("/admin/recapture-keywords", async (_req, res): Promise<void> => {
+  try {
+    const keywords = await getRecaptureKeywords();
+    res.json({ keywords });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+router.put("/admin/recapture-keywords", async (req, res): Promise<void> => {
+  try {
+    const { keywords } = req.body as { keywords: string[] };
+    if (!Array.isArray(keywords)) {
+      res.status(400).json({ error: "keywords must be an array" });
+      return;
+    }
+    await setRecaptureKeywords(keywords.map(String));
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// ── Historical file scan ──────────────────────────────────────────────────────
+
+router.post("/admin/scan-bot-files", async (_req, res): Promise<void> => {
+  try {
+    const result = await scanHistoricalBotFiles();
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
 });
 
 export default router;

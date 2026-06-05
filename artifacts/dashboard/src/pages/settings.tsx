@@ -18,7 +18,8 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/hooks/use-toast";
-import { Settings2, Save, Plus, Trash2, Radio, AlertTriangle, GitBranch, ChevronRight, RefreshCw, Play, RotateCcw, Clock, Info } from "lucide-react";
+import { Settings2, Save, Plus, Trash2, Radio, AlertTriangle, GitBranch, ChevronRight, RefreshCw, Play, RotateCcw, Clock, Info, Search, X } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
 const apiUrl = (path: string) => `${BASE}/api${path}`;
@@ -206,6 +207,174 @@ function SessionQueueConfig() {
             Save Timing
           </Button>
         </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── Re-capture Keywords config ─────────────────────────────────────────────────
+
+function RecaptureKeywordsConfig() {
+  const [keywords, setKeywords] = useState<string[]>([]);
+  const [newKw, setNewKw] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanResult, setScanResult] = useState<{ scanned: number; captured: number } | null>(null);
+
+  const fetchKeywords = useCallback(async () => {
+    setLoading(true);
+    try {
+      const r = await fetch(apiUrl("/admin/recapture-keywords"));
+      if (r.ok) {
+        const d = await r.json();
+        setKeywords(d.keywords ?? []);
+      }
+    } catch { /* ignore */ }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { fetchKeywords(); }, [fetchKeywords]);
+
+  const save = async (kws: string[]) => {
+    setSaving(true);
+    try {
+      const r = await fetch(apiUrl("/admin/recapture-keywords"), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keywords: kws }),
+      });
+      if (r.ok) toast({ title: "Keywords saved" });
+      else toast({ title: "Save failed", variant: "destructive" });
+    } catch {
+      toast({ title: "Save failed", variant: "destructive" });
+    } finally { setSaving(false); }
+  };
+
+  const addKeyword = () => {
+    const kw = newKw.trim();
+    if (!kw || keywords.includes(kw)) { setNewKw(""); return; }
+    const updated = [...keywords, kw];
+    setKeywords(updated);
+    setNewKw("");
+    save(updated);
+  };
+
+  const removeKeyword = (kw: string) => {
+    const updated = keywords.filter((k) => k !== kw);
+    setKeywords(updated);
+    save(updated);
+  };
+
+  const scanOldFiles = async () => {
+    if (keywords.length === 0) {
+      toast({ title: "No keywords set", description: "Add at least one keyword first.", variant: "destructive" });
+      return;
+    }
+    setScanning(true);
+    setScanResult(null);
+    try {
+      const r = await fetch(apiUrl("/admin/scan-bot-files"), { method: "POST" });
+      const d = await r.json();
+      if (r.ok) {
+        setScanResult({ scanned: d.scanned, captured: d.captured });
+        toast({ title: `Scan complete`, description: `${d.scanned} file(s) scanned, ~${d.captured} line(s) recaptured.` });
+      } else {
+        toast({ title: "Scan failed", description: d.error, variant: "destructive" });
+      }
+    } catch (e) {
+      toast({ title: "Scan failed", description: String(e), variant: "destructive" });
+    } finally { setScanning(false); }
+  };
+
+  return (
+    <Card className="rounded-none border-border/50">
+      <CardHeader className="pb-3 border-b border-border/20">
+        <CardTitle className="text-sm uppercase tracking-wider flex items-center gap-2">
+          <Search className="w-4 h-4 text-teal-400" />
+          File Re-capture Keywords
+        </CardTitle>
+        <CardDescription className="text-xs text-muted-foreground">
+          When @shiroonirobot sends back a file, lines containing these keywords will have their digit+pipe
+          data extracted and queued as a new batch. Keyword matching is case-insensitive.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="pt-4 space-y-4">
+        {loading ? (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner /> Loading…</div>
+        ) : (
+          <>
+            {/* Current keywords */}
+            <div className="space-y-2">
+              {keywords.length === 0 ? (
+                <p className="text-xs text-muted-foreground italic">No keywords configured yet.</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {keywords.map((kw) => (
+                    <Badge
+                      key={kw}
+                      variant="secondary"
+                      className="font-mono text-xs gap-1.5 pr-1 rounded-sm"
+                    >
+                      {kw}
+                      <button
+                        onClick={() => removeKeyword(kw)}
+                        className="ml-0.5 hover:text-destructive transition-colors"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Add new keyword */}
+            <div className="flex gap-2">
+              <Input
+                className="font-mono bg-background/50 rounded-none border-border/50 text-sm h-9 flex-1"
+                placeholder='e.g. "rate limit"'
+                value={newKw}
+                onChange={(e) => setNewKw(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && addKeyword()}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                className="rounded-none uppercase tracking-wider text-xs h-9"
+                onClick={addKeyword}
+                disabled={saving || !newKw.trim()}
+              >
+                {saving ? <Spinner className="mr-1" /> : <Plus className="w-3 h-3 mr-1" />}
+                Add
+              </Button>
+            </div>
+
+            {/* Scan old files */}
+            <div className="pt-2 border-t border-border/20 space-y-2">
+              <p className="text-xs text-muted-foreground">
+                Scan all historical files already received from the destination bot and re-capture matching lines.
+              </p>
+              <div className="flex items-center gap-3">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="rounded-none uppercase tracking-wider text-xs"
+                  onClick={scanOldFiles}
+                  disabled={scanning}
+                >
+                  {scanning ? <Spinner className="mr-2" /> : <Search className="w-3 h-3 mr-2" />}
+                  {scanning ? "Scanning old files…" : "Scan Old Bot Files"}
+                </Button>
+                {scanResult && (
+                  <span className="text-xs text-teal-400 font-mono">
+                    ✓ {scanResult.scanned} file(s) · ~{scanResult.captured} line(s) recaptured
+                  </span>
+                )}
+              </div>
+            </div>
+          </>
+        )}
       </CardContent>
     </Card>
   );
@@ -905,6 +1074,9 @@ export default function Settings() {
 
       {/* Session Queue Timing */}
       <SessionQueueConfig />
+
+      {/* Re-capture Keywords */}
+      <RecaptureKeywordsConfig />
 
       {/* Bot Menu Navigator */}
       <BotMenuNavigator />

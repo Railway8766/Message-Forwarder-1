@@ -13,6 +13,8 @@ import {
   usedPrefixesTable,
   sourceChannelsTable,
   processedMessagesTable,
+  hitsTable,
+  scannedBotFilesTable,
 } from "@workspace/db";
 import { eq, desc, and, inArray } from "drizzle-orm";
 import { logger } from "./logger.js";
@@ -304,6 +306,275 @@ export async function clearSessionQueue(): Promise<void> {
   sessionDurationMs = 0;
   await persistQueueState();
   await logActivity("session", "Send queue cleared manually.");
+}
+
+// ── Re-capture / CHARGED detection ────────────────────────────────────────────
+
+let recaptureBatchId: number | null = null;
+let recaptureLineCount = 0;
+let scanningHistoricalFiles = false;
+
+/**
+ * Extract the data part (digits + pipes) from the START of a bot-file line.
+ * Examples:
+ *   "4426144382490572|123|456|789 Request rate limit exceeded."  →  "4426144382490572|123|456|789"
+ *   "4197738060372828|172721|20737324|76306 |"                   →  "4197738060372828|172721|20737324|76306"
+ */
+function extractDataPart(line: string): string | null {
+  const trimmed = line.trim();
+  const match = trimmed.match(/^([\d|]+)/);
+  if (!match) return null;
+  const part = match[1]!.replace(/\|+$/, ""); // strip trailing pipes
+  if (!/\d{9,}/.test(part)) return null;       // must have at least one 9-digit run
+  return part;
+}
+
+/** True when the text contains "CHARGED" (in any form: bold Unicode or plain ASCII). */
+function containsCharged(text: string): boolean {
+  // Unicode Mathematical Bold Sans-Serif version typed by user
+  if (text.includes("\u{1D5F2}\u{1D5EB}\u{1D5E8}\u{1D5F1}\u{1D5F4}\u{1D5D8}\u{1D5D7}")) return true;
+  // Bold letters mapped: 𝗖=U+1D5C6, 𝗛=U+1D5DF, 𝗔=U+1D5D4, 𝗥=U+1D5E5, 𝗚=U+1D5DA, 𝗘=U+1D5D8, 𝗗=U+1D5D7
+  if (text.includes("𝗖𝗛𝗔𝗥𝗚𝗘𝗗")) return true;
+  return /charged/i.test(text);
+}
+
+async function saveHit(rawMessage: string, sourceMessageId?: number): Promise<void> {
+  try {
+    const lines = rawMessage
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => /\d{9,}/.test(l));
+    const [hit] = await db
+      .insert(hitsTable)
+      .values({
+        rawMessage,
+        extractedLines: JSON.stringify(lines),
+        sourceMessageId: sourceMessageId ?? null,
+      })
+      .returning();
+    await logActivity("hit", `CHARGED hit detected! ${lines.length} line(s) extracted. Hit #${hit?.id}`);
+  } catch (err) {
+    logger.error({ err }, "Failed to save hit");
+  }
+}
+
+async function processRecapturedLine(line: string): Promise<void> {
+  try {
+    const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+    const batchSize = config?.batchSize ?? 500;
+
+    if (recaptureBatchId === null) {
+      const [newBatch] = await db
+        .insert(batchesTable)
+        .values({ status: "in_progress", lineCount: 0, source: "recapture" })
+        .returning();
+      recaptureBatchId = newBatch!.id;
+      recaptureLineCount = 0;
+      await logActivity("recapture", `New recapture batch #${recaptureBatchId} started.`);
+    }
+
+    await db.insert(batchLinesTable).values({
+      batchId: recaptureBatchId,
+      content: line,
+      sortOrder: recaptureLineCount,
+    });
+    recaptureLineCount++;
+
+    await db
+      .update(batchesTable)
+      .set({ lineCount: recaptureLineCount })
+      .where(eq(batchesTable.id, recaptureBatchId));
+
+    if (recaptureLineCount >= batchSize) {
+      const finishedId = recaptureBatchId;
+      recaptureBatchId = null;
+      recaptureLineCount = 0;
+
+      await shuffleBatchLinesRaw(finishedId);
+      await db
+        .update(batchesTable)
+        .set({ status: "sending" })
+        .where(eq(batchesTable.id, finishedId));
+      await logActivity("recapture", `Recapture batch #${finishedId} complete (${batchSize} lines). Queuing.`);
+      await enqueueBatch(finishedId);
+    }
+  } catch (err) {
+    logger.error({ err }, "processRecapturedLine failed");
+  }
+}
+
+async function parseReceivedFile(
+  messageId: number,
+  fileBuffer: Buffer,
+  keywords: string[],
+): Promise<void> {
+  if (keywords.length === 0) return;
+
+  // Mark as scanned to prevent re-processing
+  const inserted = await db
+    .insert(scannedBotFilesTable)
+    .values({ messageId })
+    .onConflictDoNothing()
+    .returning();
+  if (inserted.length === 0) return; // already scanned
+
+  const text = fileBuffer.toString("utf-8");
+  const lines = text.split("\n");
+  const lowerKeywords = keywords.map((k) => k.toLowerCase());
+
+  let captured = 0;
+  for (const line of lines) {
+    const lower = line.toLowerCase();
+    if (!lowerKeywords.some((kw) => lower.includes(kw))) continue;
+    const dataPart = extractDataPart(line);
+    if (!dataPart) continue;
+    await processRecapturedLine(dataPart);
+    captured++;
+  }
+
+  if (captured > 0) {
+    await logActivity(
+      "recapture",
+      `Parsed file msg#${messageId}: ${captured} matching line(s) recaptured from ${lines.length} total.`,
+    );
+  }
+}
+
+/** Monitor destination bot for incoming messages (CHARGED text + reply files). */
+function startDestBotMonitor(client: TelegramClient, destBot: string): void {
+  client.addEventHandler(async (event: NewMessageEvent) => {
+    if (!pipelineRunning) return;
+    const msg = event.message;
+    if ((msg as any).out) return; // skip our own messages
+
+    const text: string = (msg as any).text ?? (msg as any).message ?? "";
+    const msgId = Number((msg as any).id ?? 0);
+
+    // CHARGED detection
+    if (text && containsCharged(text)) {
+      await saveHit(text, msgId);
+    }
+
+    // File re-capture
+    const hasMedia = !!(msg as any).media;
+    if (hasMedia) {
+      try {
+        const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+        const keywords: string[] = JSON.parse(config?.recaptureKeywords ?? "[]");
+        if (keywords.length > 0) {
+          const fileBytes = await client.downloadMedia(msg, {} as any);
+          if (fileBytes) {
+            const buf = Buffer.isBuffer(fileBytes) ? fileBytes : Buffer.from(fileBytes as any);
+            await parseReceivedFile(msgId, buf, keywords);
+          }
+        }
+      } catch (err) {
+        logger.warn({ err, msgId }, "Failed to process incoming bot file (non-fatal)");
+      }
+    }
+  }, new NewMessage({ chats: [destBot] }));
+}
+
+/** Scan historical files sent by the destination bot and recapture matching lines. */
+export async function scanHistoricalBotFiles(): Promise<{ scanned: number; captured: number }> {
+  if (scanningHistoricalFiles) throw new Error("Historical scan already in progress");
+  scanningHistoricalFiles = true;
+
+  try {
+    const [session] = await db
+      .select()
+      .from(telegramSessionsTable)
+      .orderBy(desc(telegramSessionsTable.id))
+      .limit(1);
+    if (!session) throw new Error("Not logged in to Telegram");
+
+    const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+    const destBot = config?.destinationBot;
+    if (!destBot) throw new Error("Destination bot not configured");
+    const keywords: string[] = JSON.parse(config?.recaptureKeywords ?? "[]");
+    if (keywords.length === 0) throw new Error("No recapture keywords configured");
+
+    const { apiId, apiHash } = getApiCredentials();
+    const plainSession = decryptSession(session.sessionString);
+    const client = new TelegramClient(new StringSession(plainSession), apiId, apiHash, {
+      connectionRetries: 3,
+    });
+    await client.connect();
+
+    let scanned = 0;
+    let captured = 0;
+    const prevRecaptureCount = recaptureLineCount;
+
+    try {
+      await logActivity("recapture", `Starting historical file scan from ${destBot}…`);
+
+      for await (const msg of client.iterMessages(destBot, { limit: 500 })) {
+        if (!(msg as any).media) continue;
+
+        const msgId = Number((msg as any).id ?? 0);
+
+        // Check if already scanned
+        const existing = await db
+          .select()
+          .from(scannedBotFilesTable)
+          .where(eq(scannedBotFilesTable.messageId, msgId))
+          .limit(1);
+        if (existing.length > 0) continue;
+
+        try {
+          const fileBytes = await client.downloadMedia(msg, {} as any);
+          if (!fileBytes) continue;
+          const buf = Buffer.isBuffer(fileBytes) ? fileBytes : Buffer.from(fileBytes as any);
+
+          const before = recaptureLineCount;
+          await parseReceivedFile(msgId, buf, keywords);
+          const after = recaptureLineCount;
+          captured += (after - before + (after < before ? (config?.batchSize ?? 500) : 0));
+          scanned++;
+
+          await sleep(1000); // pace the scan
+        } catch (err) {
+          logger.warn({ err, msgId }, "Skipping file in historical scan");
+        }
+      }
+
+      await logActivity(
+        "recapture",
+        `Historical scan complete: ${scanned} file(s) processed, ~${captured} line(s) recaptured.`,
+      );
+    } finally {
+      await client.disconnect().catch(() => {});
+    }
+
+    return { scanned, captured };
+  } finally {
+    scanningHistoricalFiles = false;
+  }
+}
+
+export async function getHits(limit = 50): Promise<typeof hitsTable.$inferSelect[]> {
+  return db.select().from(hitsTable).orderBy(desc(hitsTable.createdAt)).limit(limit);
+}
+
+export async function dismissHit(id: number): Promise<void> {
+  await db.update(hitsTable).set({ dismissed: "yes" }).where(eq(hitsTable.id, id));
+}
+
+export async function getRecaptureKeywords(): Promise<string[]> {
+  const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+  try { return JSON.parse(config?.recaptureKeywords ?? "[]"); } catch { return []; }
+}
+
+export async function setRecaptureKeywords(keywords: string[]): Promise<void> {
+  const [config] = await db.select().from(pipelineConfigsTable).limit(1);
+  if (config) {
+    await db
+      .update(pipelineConfigsTable)
+      .set({ recaptureKeywords: JSON.stringify(keywords) })
+      .where(eq(pipelineConfigsTable.id, config.id));
+  } else {
+    await db.insert(pipelineConfigsTable).values({ recaptureKeywords: JSON.stringify(keywords) });
+  }
 }
 
 export async function updateSessionConfig(couponsPerSecond: number, sessionCooldownSec: number): Promise<void> {
@@ -1387,6 +1658,13 @@ export async function startPipeline(): Promise<void> {
 
   // Historical scanner runs in background — non-blocking
   void runHistoricalScanner(client);
+
+  // Monitor destination bot for CHARGED hits + file re-capture
+  const destBotForMonitor = config?.destinationBot;
+  if (destBotForMonitor) {
+    startDestBotMonitor(client, destBotForMonitor);
+    logger.info({ destBotForMonitor }, "Destination bot monitor started");
+  }
 
   logger.info({ channelIds }, "Pipeline monitoring started");
 }
