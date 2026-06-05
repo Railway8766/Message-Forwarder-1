@@ -315,13 +315,19 @@ let recaptureLineCount = 0;
 let scanningHistoricalFiles = false;
 
 /**
- * Extract the data part (digits + pipes) from the START of a bot-file line.
- * Examples:
- *   "4426144382490572|123|456|789 Request rate limit exceeded."  →  "4426144382490572|123|456|789"
- *   "4197738060372828|172721|20737324|76306 |"                   →  "4197738060372828|172721|20737324|76306"
+ * Extract the leading digit+pipe data from a line.
+ * If `keyword` is supplied the line is first cut at the keyword position —
+ * everything from the keyword onwards is ignored before extraction.
+ *
+ * e.g. keyword="rate limit":
+ *   "4426|123|456 Request rate limit /!3574/46 exceeded." → "4426|123|456"
  */
-function extractDataPart(line: string): string | null {
-  const trimmed = line.trim();
+function extractDataPart(line: string, keyword?: string): string | null {
+  let trimmed = line.trim();
+  if (keyword) {
+    const idx = trimmed.toLowerCase().indexOf(keyword.toLowerCase());
+    if (idx !== -1) trimmed = trimmed.slice(0, idx).trim();
+  }
   const match = trimmed.match(/^([\d|]+)/);
   if (!match) return null;
   const part = match[1]!.replace(/\|+$/, ""); // strip trailing pipes
@@ -425,8 +431,10 @@ async function parseReceivedFile(
   let captured = 0;
   for (const line of lines) {
     const lower = line.toLowerCase();
-    if (!lowerKeywords.some((kw) => lower.includes(kw))) continue;
-    const dataPart = extractDataPart(line);
+    // Find which keyword matched so we can cut the line at that position
+    const matchedKw = keywords.find((kw) => lower.includes(kw.toLowerCase()));
+    if (!matchedKw) continue;
+    const dataPart = extractDataPart(line, matchedKw);
     if (!dataPart) continue;
     await processRecapturedLine(dataPart);
     captured++;
