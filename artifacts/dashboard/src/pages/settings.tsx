@@ -29,6 +29,7 @@ const configSchema = z.object({
   destinationBot: z.string().min(1, "Destination bot is required"),
   batchSize: z.coerce.number().min(10, "Minimum batch size is 10").max(10000, "Maximum batch size is 10000"),
   lineFilter: z.string().min(1, "Line filter pattern is required"),
+  genDelaySec: z.coerce.number().min(1, "Minimum 1 second").max(300, "Maximum 300 seconds"),
 });
 
 const channelSchema = z.object({
@@ -757,6 +758,7 @@ export default function Settings() {
       destinationBot: "",
       batchSize: 500,
       lineFilter: "\\d{9,}",
+      genDelaySec: 25,
     },
   });
 
@@ -772,6 +774,7 @@ export default function Settings() {
         destinationBot: config.destinationBot,
         batchSize: config.batchSize,
         lineFilter: config.lineFilter,
+        genDelaySec: (config as any).genDelaySec ?? 25,
       });
     }
   }, [config, form]);
@@ -1048,6 +1051,33 @@ export default function Settings() {
                         </FormControl>
                         <FormDescription className="text-xs text-muted-foreground">
                           {"Regex — generator bot response lines matching this are captured. Default: \\d{9,} (9+ digit numbers)"}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="genDelaySec"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs uppercase text-muted-foreground">/gen Command Delay</FormLabel>
+                        <FormControl>
+                          <div className="flex items-center gap-2">
+                            <Input
+                              type="number"
+                              min={1}
+                              max={300}
+                              step={1}
+                              className="w-28 font-mono bg-background/50 rounded-none border-border/50"
+                              data-testid="input-gen-delay"
+                              {...field}
+                            />
+                            <span className="text-xs text-muted-foreground">seconds between each /gen</span>
+                          </div>
+                        </FormControl>
+                        <FormDescription className="text-xs text-muted-foreground">
+                          Wait time before each <code className="bg-muted/30 px-1">/gen</code> send. Lower = faster, but risks rate-limits. Default: 25 s.
                         </FormDescription>
                         <FormMessage />
                       </FormItem>

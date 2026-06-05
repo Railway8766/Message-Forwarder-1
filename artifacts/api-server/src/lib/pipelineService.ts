@@ -163,6 +163,7 @@ const FILES_PER_NAV = 2;
 let currentBatchId: number | null = null;
 let lineCount = 0;
 let batchTarget = 400;
+let genDelaySec = 25;
 let pendingStrings = 0;
 let lastActivity: string | null = null;
 let lastExtracted: string | null = null;
@@ -1328,8 +1329,8 @@ async function dispatchGenCommand(
       lastBotMsgId = Number((preMsgs[0] as any)?.id ?? 0);
     } catch {}
 
-    // Rate-limit guard + send
-    await sleep(25_000);
+    // Rate-limit guard — configurable via Settings → Gen Delay
+    await sleep(genDelaySec * 1_000);
     await client.sendMessage(genBot, { message: command });
 
     // Wait for bot's initial message before polling
@@ -1682,7 +1683,8 @@ export async function startPipeline(): Promise<void> {
     throw new Error("Generator bot not configured. Set it in Settings first.");
   }
 
-  batchTarget = config.batchSize;
+  batchTarget    = config.batchSize;
+  genDelaySec    = config.genDelaySec ?? 25;
   channelScanCursors.clear();
 
   // Restore queue + session state from DB on startup

@@ -137,6 +137,7 @@ router.get("/pipeline/config", async (_req, res): Promise<void> => {
       destinationBot: created.destinationBot,
       batchSize: created.batchSize,
       lineFilter: created.lineFilter,
+      genDelaySec: created.genDelaySec,
       updatedAt: created.updatedAt.toISOString(),
     });
     return;
@@ -148,17 +149,19 @@ router.get("/pipeline/config", async (_req, res): Promise<void> => {
     destinationBot: config.destinationBot,
     batchSize: config.batchSize,
     lineFilter: config.lineFilter,
+    genDelaySec: config.genDelaySec,
     updatedAt: config.updatedAt.toISOString(),
   });
 });
 
 router.put("/pipeline/config", async (req, res): Promise<void> => {
-  const { generatorBot, destinationBot, batchSize, lineFilter } =
+  const { generatorBot, destinationBot, batchSize, lineFilter, genDelaySec } =
     req.body as {
       generatorBot?: string;
       destinationBot?: string;
       batchSize?: number;
       lineFilter?: string;
+      genDelaySec?: number;
     };
 
   if (!generatorBot || !destinationBot) {
@@ -189,6 +192,7 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
         destinationBot,
         batchSize: batchSize ?? 400,
         lineFilter: lineFilter ?? existing.lineFilter,
+        genDelaySec: genDelaySec ?? existing.genDelaySec ?? 25,
       })
       .where(eq(pipelineConfigsTable.id, existing.id))
       .returning();
@@ -198,6 +202,7 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
       destinationBot: updated.destinationBot,
       batchSize: updated.batchSize,
       lineFilter: updated.lineFilter,
+      genDelaySec: updated.genDelaySec,
       updatedAt: updated.updatedAt.toISOString(),
     });
   } else {
@@ -208,6 +213,7 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
         destinationBot,
         batchSize: batchSize ?? 400,
         lineFilter: lineFilter ?? "\\d{9,}",
+        genDelaySec: genDelaySec ?? 25,
       })
       .returning();
     res.json({
@@ -216,6 +222,7 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
       destinationBot: created.destinationBot,
       batchSize: created.batchSize,
       lineFilter: created.lineFilter,
+      genDelaySec: created.genDelaySec,
       updatedAt: created.updatedAt.toISOString(),
     });
   }

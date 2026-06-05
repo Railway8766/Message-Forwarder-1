@@ -14,6 +14,7 @@ export const pipelineConfigsTable = pgTable("pipeline_configs", {
   filesPerNav: integer("files_per_nav").notNull().default(2),
   // Re-capture keywords (JSON array of strings)
   recaptureKeywords: text("recapture_keywords").notNull().default("[]"),
+  genDelaySec: integer("gen_delay_sec").notNull().default(25),
   // Session queue settings
   couponsPerSecond: real("coupons_per_second").notNull().default(1.0),
   sessionCooldownSec: integer("session_cooldown_sec").notNull().default(120),
