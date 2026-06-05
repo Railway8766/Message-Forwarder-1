@@ -1,3 +1,4 @@
+import { useState, useEffect } from "react";
 import { useListBatches, useSendBatch, useResetBatchPrefixes, useDeleteBatch } from "@workspace/api-client-react";
 import { format } from "date-fns";
 import { Card } from "@/components/ui/card";
@@ -15,15 +16,50 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Download, Database, Clock, Send, RotateCcw, Trash2 } from "lucide-react";
+import { Download, Database, Clock, Send, RotateCcw, Trash2, XCircle } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/hooks/use-toast";
+
+const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
+const apiUrl = (p: string) => `${BASE}/api${p}`;
 
 export default function Batches() {
   const { data: batches, isLoading, refetch } = useListBatches();
   const sendBatch = useSendBatch();
   const resetPrefixes = useResetBatchPrefixes();
   const deleteBatch = useDeleteBatch();
+
+  const [queueLen, setQueueLen] = useState(0);
+  const [clearingQueue, setClearingQueue] = useState(false);
+
+  const fetchQueueLen = async () => {
+    try {
+      const r = await fetch(apiUrl("/admin/session-status"));
+      if (r.ok) {
+        const d = await r.json();
+        setQueueLen(d.queueLength ?? 0);
+      }
+    } catch { /* non-fatal */ }
+  };
+
+  useEffect(() => {
+    fetchQueueLen();
+    const id = setInterval(fetchQueueLen, 5000);
+    return () => clearInterval(id);
+  }, []);
+
+  const handleClearQueue = async () => {
+    setClearingQueue(true);
+    try {
+      await fetch(apiUrl("/admin/session-clear-queue"), { method: "POST" });
+      setQueueLen(0);
+      toast({ title: "Send queue cleared", description: "All queued batch sends have been cancelled." });
+    } catch {
+      toast({ title: "Clear failed", variant: "destructive" });
+    } finally {
+      setClearingQueue(false);
+    }
+  };
 
   const handleSend = (batchId: number) => {
     sendBatch.mutate({ id: batchId }, {
@@ -87,12 +123,54 @@ export default function Batches() {
 
   return (
     <div className="p-6 max-w-6xl mx-auto space-y-6 font-mono">
-      <div className="flex items-center gap-3 mb-8">
-        <Database className="w-6 h-6 text-primary" />
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight uppercase">Batch Archive</h1>
-          <p className="text-sm text-muted-foreground">Historical records of completed data pipelines</p>
+      <div className="flex items-center justify-between mb-8">
+        <div className="flex items-center gap-3">
+          <Database className="w-6 h-6 text-primary" />
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight uppercase">Batch Archive</h1>
+            <p className="text-sm text-muted-foreground">Historical records of completed data pipelines</p>
+          </div>
         </div>
+
+        {/* Send queue clear — always visible */}
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              className={`rounded-none uppercase text-xs tracking-wider gap-2 ${queueLen > 0 ? "border-orange-500/50 text-orange-400 hover:text-orange-300 hover:border-orange-400" : "text-muted-foreground"}`}
+              disabled={clearingQueue}
+            >
+              {clearingQueue ? <Spinner className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
+              Send Queue
+              {queueLen > 0 && (
+                <Badge className="ml-1 bg-orange-500/20 text-orange-400 border-orange-500/40 rounded-none text-xs px-1.5 py-0">
+                  {queueLen}
+                </Badge>
+              )}
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent className="font-mono">
+            <AlertDialogHeader>
+              <AlertDialogTitle className="uppercase tracking-wider">Clear Send Queue?</AlertDialogTitle>
+              <AlertDialogDescription>
+                {queueLen > 0
+                  ? `There are ${queueLen} batch(es) waiting to be sent to the destination bot. Clearing the queue cancels all pending sends — the batches themselves are kept and can be sent manually later.`
+                  : "The send queue is currently empty."}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel className="uppercase text-xs">Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={handleClearQueue}
+                disabled={queueLen === 0}
+                className="uppercase text-xs bg-orange-600 hover:bg-orange-700"
+              >
+                Clear Queue ({queueLen})
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
 
       <Card className="bg-card/50 border-border/50 overflow-hidden">

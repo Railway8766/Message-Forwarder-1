@@ -1,0 +1,150 @@
+23:10:24.739
+[send]
+Batch #138 dispatch skipped (sendBatchToBot disabled)
+23:10:20.596
+[error]
+Error processing 5019181691908160: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:20.592
+[error]
+Error for /gen 50191816 25: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:20.159
+[error]
+Error processing 4131964505574880: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:20.154
+[error]
+Error for /gen 41319645 25: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:17.931
+[error]
+Error processing 5152221829705893: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:17.927
+[error]
+Error for /gen 51522218 25: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:17.775
+[error]
+Error processing 4068620416641229: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:17.770
+[error]
+Error for /gen 40686204 25: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:17.758
+[error]
+Error processing 5125327773286576: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:17.753
+[error]
+Error for /gen 51253277 25: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:11.580
+[extract]
+Extracted: 5019181691908160, sending: /gen 50191816
+23:10:11.140
+[extract]
+Extracted: 4131964505574880, sending: /gen 41319645
+23:10:08.915
+[extract]
+Extracted: 5152221829705893, sending: /gen 51522218
+23:10:08.756
+[extract]
+Extracted: 4068620416641229, sending: /gen 40686204
+23:10:08.738
+[extract]
+Extracted: 5125327773286576, sending: /gen 51253277
+23:10:08.112
+[error]
+Error processing 5147363875605821: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:08.107
+[error]
+Error for /gen 51473638 25: Error: Cannot send requests while disconnected. Please reconnect.
+23:10:06.723
+[stop]
+Pipeline stopped
+23:09:59.043
+[extract]
+Extracted: 5147363875605821, sending: /gen 51473638
+23:09:58.930
+[error]
+Error processing 4068624482171798: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.925
+[error]
+Error for /gen 40686244 25: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.869
+[error]
+Error processing 4088568259639584: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.865
+[error]
+Error for /gen 40885682 25: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.811
+[error]
+Error processing 4032621665890957: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.807
+[error]
+Error for /gen 40326216 25: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.729
+[error]
+Error processing 5300590199802592: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.725
+[error]
+Error for /gen 53005901 25: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.607
+[error]
+Error processing 4356629765057953: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.602
+[error]
+Error for /gen 43566297 25: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.573
+[error]
+Error processing 5049670487414387: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.572
+[error]
+Error processing 5155999689881139: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.571
+[error]
+Error processing 4157189852436140: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.569
+[error]
+Error processing 5044579598713964: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.568
+[error]
+Error for /gen 50496704 25: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.567
+[error]
+Error for /gen 51559996 25: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.565
+[error]
+Error for /gen 41571898 25: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.564
+[error]
+Error for /gen 50445795 25: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.514
+[error]
+Error processing 5143653036264151: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.512
+[error]
+Error processing 4189733548670752: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.509
+[error]
+Error for /gen 51436530 25: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:58.504
+[error]
+Error for /gen 41897335 25: FloodWaitError: A wait of 76 seconds is required (caused by messages.SendMessage)
+23:09:53.840
+[validate]
+❌ FAIL — blacklisting 4037669851732413
+23:09:53.783
+[validate]
+❌ FAIL — blacklisting 4025437926708527
+23:09:53.704
+[validate]
+❌ FAIL — blacklisting 4151329099783146
+23:09:53.701
+[validate]
+❌ FAIL — blacklisting 4069847180013587
+23:09:53.674
+[validate]
+❌ FAIL — blacklisting 5122429911648924
+23:09:53.625
+[validate]
+❌ FAIL — blacklisting 4011540098635406
+23:09:50.954
+[history]
+Scanning old message #45624 from -1002892735590
+23:09:50.483
+[validate]
+❌ FAIL — blacklisting 5058740618245402
