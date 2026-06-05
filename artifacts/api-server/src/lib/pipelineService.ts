@@ -1439,9 +1439,21 @@ async function dispatchGenCommand(
   }
 }
 
+// ── Validator serialization ────────────────────────────────────────────────────
+// All validator sends share a single promise-chain queue so they run strictly
+// one at a time.  A timestamp tracks when the last message was actually sent;
+// the next call waits however many milliseconds remain of the configured gap
+// before it sends — no matter how many extractions fire simultaneously.
+let _validatorQueue: Promise<unknown> = Promise.resolve();
+let _lastValidatorSendMs = 0;
+
 /**
  * Send the extracted string to the configured validator bot and check for
  * ✅ (pass → send to /gen) or ❌ (fail → blacklist permanently, skip /gen).
+ *
+ * All sends are serialized through _validatorQueue — only one message is
+ * in-flight at a time, with a strict minimum gap of validatorDelaySec between
+ * sends regardless of how many extractions arrive simultaneously.
  *
  * Returns true  = passed / no validator configured / timeout (non-blocking).
  * Returns false = ❌ received; string has been added to the blacklist.
@@ -1453,7 +1465,29 @@ async function validateWithBot(
   validatorDelaySec: number,
   client: TelegramClient,
 ): Promise<boolean> {
+  // Enqueue: wait for the previous validator call to finish, then run ours.
+  const result = _validatorQueue.then(() => _runValidation(extracted, validatorBot, validatorPrefix, validatorDelaySec, client));
+  // Swallow rejections on the queue chain so one failure doesn't kill future calls.
+  _validatorQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function _runValidation(
+  extracted: string,
+  validatorBot: string,
+  validatorPrefix: string,
+  validatorDelaySec: number,
+  client: TelegramClient,
+): Promise<boolean> {
   try {
+    // Enforce minimum gap since last send — the key fix.
+    // Even if many calls queued up, each one waits its full gap before sending.
+    const elapsed = Date.now() - _lastValidatorSendMs;
+    const gapMs = validatorDelaySec * 1_000;
+    if (elapsed < gapMs) {
+      await sleep(gapMs - elapsed);
+    }
+
     // Snapshot latest incoming message ID so we skip pre-existing messages
     let lastMsgId = 0;
     try {
@@ -1462,11 +1496,9 @@ async function validateWithBot(
       lastMsgId = first ? Number((first as any).id ?? 0) : 0;
     } catch { /* non-fatal */ }
 
-    // Honour the configured inter-send delay
-    await sleep(validatorDelaySec * 1_000);
-
     const command = `${validatorPrefix} ${extracted}`;
     await client.sendMessage(validatorBot, { message: command });
+    _lastValidatorSendMs = Date.now(); // record send time for next call's gap
     await logActivity("validate", `Validator → ${command}`);
 
     // Poll up to 15 s for ✅ or ❌ in the bot's response
