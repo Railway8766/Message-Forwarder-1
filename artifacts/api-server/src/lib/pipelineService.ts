@@ -922,10 +922,11 @@ export async function sendBatchToDestination(batchId: number): Promise<void> {
         .where(eq(batchesTable.id, batchId));
       await logActivity("send", `Batch #${batchId} sent to ${config.destinationBot}`);
 
-      // After every file sent, wait 5 s then navigate the bot menu.
+      // After file sent, wait 3 s then navigate the bot menu.
+      // Nav is serialized internally so rapid consecutive sends queue up safely.
       const destBotNav = config.destinationBot;
       void (async () => {
-        await sleep(5000);
+        await sleep(3_000);
         await navigateBotMenu(destBotNav).catch((err) =>
           logger.error({ err }, "Post-send menu navigation failed (non-fatal)"),
         );
@@ -959,8 +960,8 @@ function flattenMarkupButtons(markup: any): any[] {
 }
 
 /**
- * Wait for the bot to respond — either a genuinely new incoming message,
- * or the reference message being edited (inline keyboard update in-place).
+ * Wait for ANY new bot response — used only for /start handshake.
+ * Returns the first incoming message with id > refId, or an edit of refId.
  */
 async function waitForBotResponse(
   client: TelegramClient,
@@ -977,14 +978,54 @@ async function waitForBotResponse(
       const latest = incoming[0];
       const latestId = Number(latest.id);
       const latestEdit = (latest as any).editDate ?? 0;
-      // New message arrived
       if (latestId > refId) return latest;
-      // Same message was edited (inline keyboard updated in-place)
       if (latestId === refId && latestEdit > refEditDate) return latest;
     }
-    await sleep(1_500);
+    await sleep(1_000);
   }
   throw new Error(`Timed out waiting for bot response (refId=${refId})`);
+}
+
+/**
+ * Wait specifically for a KEYBOARD-bearing response after a nav click.
+ *
+ * Priority 1 — the clicked message is EDITED (inline keyboard updated in-place):
+ *              same id, higher editDate, has replyMarkup.
+ * Priority 2 — a NEW message with a replyMarkup arrived (reply-keyboard flow).
+ *
+ * Deliberately ignores messages without a keyboard so we never mistake a
+ * file-processing reply or other bot noise for a menu response.
+ */
+async function waitForNavKeyboard(
+  client: TelegramClient,
+  peer: string,
+  clickedMsgId: number,
+  clickedEditDate: number,
+  timeoutMs = 30_000,
+): Promise<any> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const msgs = await client.getMessages(peer, { limit: 15 });
+    const incoming = msgs.filter((m: any) => !m.out);
+
+    // 1. The exact message we clicked was edited with a new keyboard
+    const edited = incoming.find((m: any) => Number(m.id) === clickedMsgId);
+    if (edited) {
+      const editDate = (edited as any).editDate ?? 0;
+      if (editDate > clickedEditDate && (edited as any).replyMarkup) {
+        return edited;
+      }
+    }
+
+    // 2. A new message arrived that has a keyboard (reply keyboard path)
+    const newWithKb = incoming.find(
+      (m: any) => Number(m.id) > clickedMsgId && (m as any).replyMarkup,
+    );
+    if (newWithKb) return newWithKb;
+
+    await sleep(1_000);
+  }
+  throw new Error(`Nav timed out waiting for keyboard after clicking msg#${clickedMsgId}`);
 }
 
 /**
@@ -1039,7 +1080,7 @@ async function clickButton(
   }
 }
 
-/** Shared helper: connect a fresh client, send /start, wait for first response. */
+/** Shared helper: connect a fresh client, send /start, wait for the keyboard response. */
 async function connectAndStart(
   peer: string,
 ): Promise<{ client: TelegramClient; msg: any }> {
@@ -1053,17 +1094,29 @@ async function connectAndStart(
   const { apiId, apiHash } = getApiCredentials();
   const plainSession = decryptSession(session.sessionString);
   const client = new TelegramClient(new StringSession(plainSession), apiId, apiHash, {
-    connectionRetries: 3,
+    connectionRetries: 5,
   });
   await client.connect();
 
   const preMsgs = await client.getMessages(peer, { limit: 5 });
-  const preBot = preMsgs.filter((m: any) => !m.out)[0];
+  const preBot = (preMsgs as any[]).filter((m: any) => !m.out)[0];
   const preId = preBot ? Number((preBot as any).id) : 0;
   const preEdit = preBot ? ((preBot as any).editDate ?? 0) : 0;
 
   await client.sendMessage(peer, { message: "/start" });
-  const msg = await waitForBotResponse(client, peer, preId, preEdit);
+
+  // Brief settle before polling — gives the bot time to process /start
+  await sleep(1_500);
+  let msg = await waitForBotResponse(client, peer, preId, preEdit, 25_000);
+
+  // If the response has no keyboard yet, wait a bit more and re-fetch
+  if (!(msg as any).replyMarkup) {
+    await sleep(2_000);
+    const fresh = await client.getMessages(peer, { limit: 5 }) as any[];
+    const freshBot = fresh.filter((m: any) => !m.out)[0];
+    if (freshBot && (freshBot as any).replyMarkup) msg = freshBot;
+  }
+
   return { client, msg };
 }
 
@@ -1107,47 +1160,104 @@ export async function scanBotMenu(
   }
 }
 
+// ── Nav serialization — only one nav sequence runs at a time ──────────────────
+// Prevents two rapid file-sends from starting overlapping sessions that
+// race each other and click wrong menus.
+let navQueue: Promise<void> = Promise.resolve();
+
 /**
  * Navigate the bot menu using the path stored in pipeline_configs.navClickPath.
- * Called automatically after every filesPerNav batch files are sent.
+ * Serialized via navQueue so concurrent calls run one after another, never
+ * simultaneously.  Uses waitForNavKeyboard instead of waitForBotResponse so it
+ * only advances on a genuine keyboard update, never on unrelated bot messages.
  */
 export async function navigateBotMenu(destinationBot?: string): Promise<void> {
+  // Enqueue: wait for any running nav to finish, then run ours
+  const thisNav = navQueue.then(() => runNavSequence(destinationBot)).catch((err) => {
+    logger.error({ err }, "Nav sequence error (caught in queue)");
+  });
+  navQueue = thisNav as Promise<void>;
+  return thisNav as Promise<void>;
+}
+
+async function runNavSequence(destinationBot?: string): Promise<void> {
   const [config] = await db.select().from(pipelineConfigsTable).limit(1);
   const peer = destinationBot ?? config?.destinationBot;
   if (!peer) throw new Error("Destination bot not configured");
 
-  // Parse click path from config (fallback to the original hardcoded sequence)
   let clickPath: number[] = [0, 1, 0, 3, 0];
+  let pathLabels: string[] = [];
   try {
     if (config?.navClickPath) clickPath = JSON.parse(config.navClickPath);
-  } catch { /* keep default */ }
+    if (config?.navPathLabels) pathLabels = JSON.parse(config.navPathLabels);
+  } catch { /* keep defaults */ }
 
   if (clickPath.length === 0) {
-    logger.info({ peer }, "Nav click path is empty — skipping menu navigation");
+    logger.info({ peer }, "Nav click path empty — skipping");
     return;
   }
 
-  const { client, msg: startMsg } = await connectAndStart(peer);
-  try {
-    await logActivity("send", `Menu navigation started on ${peer}`);
-    logger.info({ peer, clickPath }, "Sent /start, navigating menu");
+  logger.info({ peer, clickPath, pathLabels }, "Nav: starting sequence");
+  await logActivity("nav", `Nav starting — ${clickPath.length} step(s) on ${peer}`);
 
+  const { client, msg: startMsg } = await connectAndStart(peer);
+
+  try {
     let currentMsg = startMsg;
+
     for (let i = 0; i < clickPath.length; i++) {
-      await clickButton(client, peer, currentMsg, clickPath[i], `step-${i}`);
-      await sleep(1_500);
-      if (i < clickPath.length - 1) {
-        currentMsg = await waitForBotResponse(
-          client,
-          peer,
-          Number(currentMsg.id),
-          (currentMsg as any).editDate ?? 0,
+      const btnIdx   = clickPath[i]!;
+      const label    = pathLabels[i] ?? `step-${i}`;
+
+      // Log what we are about to click for easy debugging
+      const flat = flattenMarkupButtons((currentMsg as any).replyMarkup);
+      const target = flat[btnIdx];
+      logger.info(
+        {
+          step: i,
+          label,
+          buttonIndex: btnIdx,
+          buttonText: target?.text ?? "(out of range)",
+          totalButtons: flat.length,
+          msgId: Number(currentMsg.id),
+        },
+        "Nav: clicking",
+      );
+
+      if (!target) {
+        throw new Error(
+          `Nav step ${i} (${label}): button index ${btnIdx} out of range — only ${flat.length} button(s) available. Buttons: [${flat.map((b: any) => b.text).join(", ")}]`,
         );
+      }
+
+      const beforeId   = Number(currentMsg.id);
+      const beforeEdit = (currentMsg as any).editDate ?? 0;
+
+      await clickButton(client, peer, currentMsg, btnIdx, label);
+
+      if (i < clickPath.length - 1) {
+        // Allow bot time to process the click before we start polling
+        await sleep(2_500);
+        currentMsg = await waitForNavKeyboard(client, peer, beforeId, beforeEdit, 35_000);
+
+        logger.info(
+          {
+            step: i,
+            responseMsgId: Number(currentMsg.id),
+            responseEditDate: (currentMsg as any).editDate ?? 0,
+            buttonsAvailable: flattenMarkupButtons((currentMsg as any).replyMarkup).length,
+          },
+          "Nav: keyboard received, advancing",
+        );
+      } else {
+        // Last step — let it settle; no keyboard needed after final click
+        await sleep(2_000);
+        logger.info({ step: i, label }, "Nav: final step done");
       }
     }
 
-    await logActivity("send", `Menu navigation completed on ${peer} — coupons validated`);
-    logger.info({ peer }, "Bot menu navigation completed successfully");
+    await logActivity("nav", `Nav completed ✓ (${clickPath.length} steps on ${peer})`);
+    logger.info({ peer }, "Nav: sequence completed successfully");
   } finally {
     try { await client.disconnect(); } catch { /* ignore */ }
   }
