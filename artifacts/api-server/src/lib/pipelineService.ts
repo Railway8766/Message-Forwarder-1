@@ -26,6 +26,13 @@ import { logger } from "./logger.js";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+async function ensureConnected(client: TelegramClient): Promise<void> {
+  if (!client.connected) {
+    logger.warn("Telegram client disconnected — reconnecting…");
+    try { await client.connect(); } catch (e) { logger.error({ e }, "Reconnect failed"); }
+  }
+}
+
 function getEncryptionKey(): Buffer {
   const secret =
     process.env["SESSION_ENCRYPTION_KEY"] ??
@@ -1391,6 +1398,7 @@ async function dispatchGenCommand(
 
     // Rate-limit guard — configurable via Settings → Gen Delay
     await sleep(genDelaySec * 1_000);
+    await ensureConnected(client);
     await client.sendMessage(genBot, { message: command });
 
     // Wait for bot's initial message before polling
@@ -1401,6 +1409,7 @@ async function dispatchGenCommand(
 
     while (!captured && Date.now() < deadline && pipelineRunning) {
       try {
+        await ensureConnected(client);
         const msgs = await client.getMessages(genBot, { limit: 5 });
 
         for (const msg of msgs) {
@@ -1704,12 +1713,14 @@ async function _recheckDispatchGen(
   } catch { /* non-fatal */ }
 
   await sleep(genDelaySec * 1_000);
+  await ensureConnected(client);
   await client.sendMessage(genBot, { message: command });
   await sleep(2_500);
 
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline && pipelineRunning) {
     try {
+      await ensureConnected(client);
       const msgs = await client.getMessages(genBot, { limit: 5 });
       for (const msg of msgs as any[]) {
         const msgId = Number((msg as any).id ?? 0);
@@ -1802,9 +1813,9 @@ async function runRecheckScanner(client: TelegramClient): Promise<void> {
         _recheckSendMs = Date.now();
         await logActivity("recheck", `Recheck → ${bin6}`);
 
-        // Poll up to 15s for ✅ or ❌
+        // Poll up to 30s for "Approved" keyword
         await sleep(1_500);
-        const deadline = Date.now() + 15_000;
+        const deadline = Date.now() + 30_000;
         let result: "pass" | "fail" | "timeout" = "timeout";
 
         outer: while (Date.now() < deadline && pipelineRunning) {
@@ -2115,7 +2126,9 @@ export async function startPipeline(): Promise<void> {
   const { apiId, apiHash } = getApiCredentials();
   const plainSession = decryptSession(session.sessionString);
   monitorClient = new TelegramClient(new StringSession(plainSession), apiId, apiHash, {
-    connectionRetries: 5,
+    connectionRetries: 10,
+    autoReconnect: true,
+    retryDelay: 2000,
   });
 
   await monitorClient.connect();
