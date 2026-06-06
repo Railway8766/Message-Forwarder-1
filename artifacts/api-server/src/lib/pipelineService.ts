@@ -1814,8 +1814,7 @@ async function runRecheckScanner(client: TelegramClient): Promise<void> {
               const msgId = Number((msg as any).id ?? 0);
               if (msgId <= lastMsgId) continue;
               const text: string = (msg as any).text ?? (msg as any).message ?? "";
-              if (text.includes("✅")) { result = "pass"; break outer; }
-              if (text.includes("❌")) { result = "fail"; break outer; }
+              if (text.toLowerCase().includes("approved")) { result = "pass"; break outer; }
             }
           } catch { /* non-fatal */ }
           await sleep(1_000);
