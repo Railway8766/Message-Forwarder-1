@@ -16,6 +16,7 @@ import {
   hitsTable,
   scannedBotFilesTable,
   blacklistedBinsTable,
+  pausedPrefixesTable,
 } from "@workspace/db";
 import { eq, desc, and, inArray } from "drizzle-orm";
 import { logger } from "./logger.js";
@@ -1557,6 +1558,16 @@ async function processExtractedString(
   if (banned) {
     await logActivity("skip", `Blacklisted bin skipped: ${extracted}`);
     return;
+  }
+
+  // ── Paused-prefix check ──────────────────────────────────────────────────────
+  // Load all paused prefixes and test each against the start of `extracted`.
+  const pausedRows = await db.select().from(pausedPrefixesTable);
+  for (const row of pausedRows) {
+    if (extracted.startsWith(row.prefix)) {
+      await logActivity("skip", `Paused prefix "${row.prefix}" matched — skipping ${extracted}`);
+      return;
+    }
   }
 
   // ── Validator bot check (if configured) ─────────────────────────────────────

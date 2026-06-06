@@ -731,6 +731,111 @@ function BotMenuNavigator() {
   );
 }
 
+// ── Paused Prefixes ────────────────────────────────────────────────────────────
+
+interface PausedPrefixRow { id: number; prefix: string; createdAt: string; }
+
+function PausedPrefixesConfig() {
+  const [rows, setRows] = useState<PausedPrefixRow[]>([]);
+  const [input, setInput] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [removingId, setRemovingId] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await fetch(apiUrl("/admin/paused-prefixes"));
+      if (r.ok) setRows(await r.json());
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const handleAdd = async () => {
+    const clean = input.trim();
+    if (!clean) return;
+    setAdding(true);
+    try {
+      const r = await fetch(apiUrl("/admin/paused-prefixes"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prefix: clean }),
+      });
+      if (r.ok) {
+        setInput("");
+        await load();
+        toast({ title: `Prefix "${clean}" blocked` });
+      } else {
+        const e = await r.json().catch(() => ({}));
+        toast({ title: "Failed to add", description: (e as any).error ?? "Unknown", variant: "destructive" });
+      }
+    } finally { setAdding(false); }
+  };
+
+  const handleRemove = async (id: number, prefix: string) => {
+    setRemovingId(id);
+    try {
+      await fetch(apiUrl(`/admin/paused-prefixes/${id}`), { method: "DELETE" });
+      setRows((r) => r.filter((x) => x.id !== id));
+      toast({ title: `Prefix "${prefix}" removed` });
+    } finally { setRemovingId(null); }
+  };
+
+  return (
+    <Card className="rounded-none border border-border/50">
+      <CardHeader className="pb-2 border-b border-border/20">
+        <CardTitle className="text-sm uppercase tracking-widest flex items-center gap-2">
+          <X className="w-4 h-4 text-primary" /> Paused Prefixes
+        </CardTitle>
+        <CardDescription className="text-xs text-muted-foreground">
+          Any extracted string whose first digits match a blocked prefix is silently dropped — it never reaches the validator or gen bot.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="pt-4 space-y-4">
+        <div className="flex gap-2">
+          <Input
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && handleAdd()}
+            placeholder="e.g. 123456"
+            className="font-mono rounded-none border-border/50 bg-background/50 w-48"
+            maxLength={20}
+          />
+          <Button
+            size="sm"
+            className="uppercase text-xs tracking-wider rounded-none"
+            onClick={handleAdd}
+            disabled={adding || !input.trim()}
+          >
+            {adding ? <Spinner className="w-3 h-3 mr-1.5" /> : <Plus className="w-3 h-3 mr-1.5" />}
+            Block Prefix
+          </Button>
+        </div>
+
+        {rows.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No prefixes blocked — all strings pass through.</p>
+        ) : (
+          <div className="space-y-1">
+            {rows.map((row) => (
+              <div key={row.id} className="flex items-center justify-between px-3 py-2 border border-border/40 bg-background/40">
+                <span className="font-mono text-sm tracking-widest">{row.prefix}</span>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                  onClick={() => handleRemove(row.id, row.prefix)}
+                  disabled={removingId === row.id}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 // ── Main Settings page ─────────────────────────────────────────────────────────
 
 export default function Settings() {
@@ -1221,6 +1326,9 @@ export default function Settings() {
 
       {/* Bot Menu Navigator */}
       <BotMenuNavigator />
+
+      {/* Paused Prefixes */}
+      <PausedPrefixesConfig />
 
       {/* ── Danger Zone ── */}
       <Card className="rounded-none border border-destructive/40 bg-destructive/5">

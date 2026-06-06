@@ -9,6 +9,7 @@ import {
   sourceChannelsTable,
   usedPrefixesTable,
   processedMessagesTable,
+  pausedPrefixesTable,
 } from "@workspace/db";
 import {
   startPipeline,
@@ -592,6 +593,42 @@ router.put("/admin/recapture-keywords", async (req, res): Promise<void> => {
       return;
     }
     await setRecaptureKeywords(keywords.map(String));
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// ── Paused Prefixes ───────────────────────────────────────────────────────────
+
+router.get("/admin/paused-prefixes", async (_req, res): Promise<void> => {
+  try {
+    const rows = await db.select().from(pausedPrefixesTable).orderBy(pausedPrefixesTable.createdAt);
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+router.post("/admin/paused-prefixes", async (req, res): Promise<void> => {
+  try {
+    const { prefix } = req.body as { prefix?: string };
+    const clean = (prefix ?? "").trim();
+    if (!clean) { res.status(400).json({ error: "prefix required" }); return; }
+    const [row] = await db
+      .insert(pausedPrefixesTable)
+      .values({ prefix: clean })
+      .onConflictDoNothing({ target: pausedPrefixesTable.prefix })
+      .returning();
+    res.json(row ?? { alreadyExists: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+router.delete("/admin/paused-prefixes/:id", async (req, res): Promise<void> => {
+  try {
+    await db.delete(pausedPrefixesTable).where(eq(pausedPrefixesTable.id, Number(req.params.id)));
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: String(err) });

@@ -9,3 +9,4 @@ export * from "./hit";
 export * from "./scannedBotFile";
 export * from "./checker";
 export * from "./blacklistedBin";
+export * from "./pausedPrefix";
