@@ -1,0 +1,98 @@
+recheck]
+❌ RECHECK TIMEOUT 508515 — stays banned
+18:40:06.182
+[extract]
+Extracted: 4137499094285899, sending: /gen 41374990
+18:40:01.616
+[history]
+Scanning old message #443403 from -1003851699251
+18:40:01.607
+[error]
+Error processing 5119610969413742: Error: Cannot send requests while disconnected. Please reconnect.
+18:40:01.602
+[error]
+Error for /gen 51196109 25: Error: Cannot send requests while disconnected. Please reconnect.
+18:40:00.721
+[extract]
+Extracted: 5119394267645848, sending: /gen 51193942
+18:40:00.712
+[validate]
+✅ PASS — 5119394267645848
+18:39:59.175
+[validate]
+Validator → /bin 5119394267645848
+18:39:59.104
+[history]
+Scanning old message #443441 from -1003851699251
+18:39:59.094
+[skip]
+Banned prefix 404356 matched — skipping 4043566488143182
+18:39:55.508
+[recheck]
+Recheck → 508515
+18:39:52.589
+[extract]
+Extracted: 5119610969413742, sending: /gen 51196109
+18:39:52.107
+[history]
+Scanning old message #443442 from -1003851699251
+18:39:47.323
+[start]
+Pipeline started. Monitoring 3 channel(s): -1002892735590, -1003851699251, -1003355700495
+18:39:45.678
+[error]
+Error processing 4430461563969720: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.676
+[error]
+Error processing 5146962664556276: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.673
+[error]
+Error for /gen 44304615 25: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.672
+[error]
+Error for /gen 51469626 25: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.671
+[error]
+Error processing 5095875661054767: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.666
+[error]
+Error for /gen 50958756 25: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.652
+[error]
+Error processing 4641514397805737: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.650
+[error]
+Error processing 4173238560377219: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.647
+[error]
+Error for /gen 46415143 25: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.647
+[error]
+Error processing 5356122629821381: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.646
+[error]
+Error for /gen 41732385 25: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.643
+[error]
+Error processing 5121482586761069: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.641
+[error]
+Error for /gen 53561226 25: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.639
+[error]
+Error for /gen 51214825 25: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.630
+[error]
+Error processing 5182764562706333: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.624
+[error]
+Error processing 5455120865032044: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.622
+[error]
+Error for /gen 51827645 25: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.620
+[error]
+Error for /gen 54551208 25: Error: Cannot send requests while disconnected. Please reconnect.
+18:39:45.616
+[error]
+Error processing 4111691097979805: Error: Cannot send requests while disconnected. Please reconnect.
