@@ -185,6 +185,29 @@ const channelScanCursors = new Map<string, number>();
 // just arrived so new strings always get priority.
 let lastLiveMessageAt = 0;
 
+// ── In-memory filter caches ───────────────────────────────────────────────────
+// Avoids a DB round-trip on every extracted string.  Both caches refresh every
+// 30 seconds — fast enough to pick up new entries without spamming the DB.
+
+let _bannedBin6Cache: Set<string> = new Set();       // first-6 of every blacklisted bin
+let _pausedPrefixCache: string[] = [];               // full prefix strings from paused_prefixes
+let _filterCacheRefreshedAt = 0;
+const FILTER_CACHE_TTL_MS = 30_000;
+
+async function refreshFilterCaches(): Promise<void> {
+  const now = Date.now();
+  if (now - _filterCacheRefreshedAt < FILTER_CACHE_TTL_MS) return;
+  _filterCacheRefreshedAt = now;
+  try {
+    const bins = await db.select({ bin: blacklistedBinsTable.bin }).from(blacklistedBinsTable);
+    _bannedBin6Cache = new Set(bins.map((r) => r.bin.slice(0, 6)));
+    const paused = await db.select({ prefix: pausedPrefixesTable.prefix }).from(pausedPrefixesTable);
+    _pausedPrefixCache = paused.map((r) => r.prefix);
+  } catch (err) {
+    logger.warn({ err }, "Failed to refresh filter caches");
+  }
+}
+
 // ── Session Queue State ────────────────────────────────────────────────────────
 // Queued batchIds waiting to be sent when the current session timer allows.
 let sendQueue: number[] = [];
@@ -1554,26 +1577,20 @@ async function processExtractedString(
   lineFilter: string,
   client: TelegramClient,
 ): Promise<void> {
-  // ── Blacklist check (6-digit prefix) ─────────────────────────────────────────
-  // If the first 6 digits of `extracted` match any banned bin's first 6 digits,
-  // drop it immediately — never send to validator.
+  // ── Refresh filter caches (no-op if fresh) ───────────────────────────────────
+  await refreshFilterCaches();
+
+  // ── Blacklist check (6-digit prefix, in-memory) ───────────────────────────────
   const bin6 = extracted.slice(0, 6);
-  const [banned] = await db
-    .select()
-    .from(blacklistedBinsTable)
-    .where(sql`LEFT(${blacklistedBinsTable.bin}, 6) = ${bin6}`)
-    .limit(1);
-  if (banned) {
-    await logActivity("skip", `Banned prefix ${bin6} matched (${banned.bin}) — skipping ${extracted}`);
+  if (_bannedBin6Cache.has(bin6)) {
+    await logActivity("skip", `Banned prefix ${bin6} matched — skipping ${extracted}`);
     return;
   }
 
-  // ── Paused-prefix check ──────────────────────────────────────────────────────
-  // Load all paused prefixes and test each against the start of `extracted`.
-  const pausedRows = await db.select().from(pausedPrefixesTable);
-  for (const row of pausedRows) {
-    if (extracted.startsWith(row.prefix)) {
-      await logActivity("skip", `Paused prefix "${row.prefix}" matched — skipping ${extracted}`);
+  // ── Paused-prefix check (in-memory) ──────────────────────────────────────────
+  for (const prefix of _pausedPrefixCache) {
+    if (extracted.startsWith(prefix)) {
+      await logActivity("skip", `Paused prefix "${prefix}" matched — skipping ${extracted}`);
       return;
     }
   }
@@ -1678,22 +1695,35 @@ async function tryMarkProcessed(channelKey: string, messageId: number): Promise<
   return inserted.length > 0; // true = first time seeing this message
 }
 
+// Max new messages to fully process per channel per scanner cycle.
+// Keeps all channels getting fair turns — scanner returns after this many
+// so the outer loop can move to the next channel immediately.
+const MSGS_PER_CHANNEL_PER_CYCLE = 5;
+
 async function scanChannelHistory(
   channelId: string,
   client: TelegramClient,
   generatorBot: string,
   lineFilter: string,
-): Promise<{ processedAny: boolean; oldestMsgId: number | null }> {
+): Promise<{ processedAny: boolean; oldestMsgId: number | null; cappedEarly: boolean }> {
   const cursor = channelScanCursors.get(channelId) ?? 0;
-  const params: Record<string, unknown> = { limit: 200 };
+  const params: Record<string, unknown> = { limit: 100 };
   if (cursor > 0) params["offsetId"] = cursor;
 
   let processedAny = false;
   let oldestMsgId: number | null = null;
+  let newMsgsHandled = 0;
+  let cappedEarly = false;
 
   try {
     for await (const msg of client.iterMessages(channelId, params as any)) {
       if (!pipelineRunning) break;
+
+      // Yield to next channel once we've handled enough new messages this cycle
+      if (newMsgsHandled >= MSGS_PER_CHANNEL_PER_CYCLE) {
+        cappedEarly = true;
+        break;
+      }
 
       const msgId = Number((msg as any).id);
       const channelKey = String((msg as any).chatId ?? channelId);
@@ -1708,29 +1738,25 @@ async function scanChannelHistory(
       if (!matches || matches.length === 0) continue;
 
       processedAny = true;
+      newMsgsHandled++;
       await logActivity("history", `Scanning old message #${msgId} from ${channelId}`);
 
       for (const match of matches) {
         if (!pipelineRunning) break;
+        // Pause if a live message just came in — live always wins priority
+        const sinceLastLive = Date.now() - lastLiveMessageAt;
+        if (sinceLastLive < 30_000) {
+          logger.info({ sinceLastLiveSec: Math.round(sinceLastLive / 1000) }, "Historical scanner yielding — live message recently received");
+          await sleep(30_000 - sinceLastLive);
+        }
         await processExtractedString(match, generatorBot, lineFilter, client);
-      }
-
-      // Pace historical processing: give the event handler time to breathe.
-      // If a fresh live message arrived in the last 45s, pause longer so new
-      // strings always get priority over historical ones.
-      const sinceLastLive = Date.now() - lastLiveMessageAt;
-      if (sinceLastLive < 45_000) {
-        logger.info({ sinceLastLiveSec: Math.round(sinceLastLive / 1000) }, "Historical scanner yielding — live message recently received");
-        await sleep(45_000 - sinceLastLive); // wait until the 45s window clears
-      } else {
-        await sleep(2000);
       }
     }
   } catch (err) {
     logger.warn({ err, channelId }, "Error iterating channel history (will retry)");
   }
 
-  return { processedAny, oldestMsgId };
+  return { processedAny, oldestMsgId, cappedEarly };
 }
 
 async function runHistoricalScanner(client: TelegramClient): Promise<void> {
@@ -1751,36 +1777,35 @@ async function runHistoricalScanner(client: TelegramClient): Promise<void> {
       for (const ch of channels) {
         if (!pipelineRunning) break;
 
-        const { processedAny, oldestMsgId } = await scanChannelHistory(
+        const { processedAny, oldestMsgId, cappedEarly } = await scanChannelHistory(
           ch.channelId,
           client,
           generatorBot,
           lineFilter,
         );
 
-        if (processedAny) {
-          anyProcessed = true;
-          allExhausted = false;
-          // Reset cursor so next cycle re-checks from newest (new messages may have arrived)
-          channelScanCursors.delete(ch.channelId);
-        } else if (oldestMsgId !== null) {
-          // Entire batch of 200 was already processed → advance cursor further back
+        if (oldestMsgId !== null) {
+          // Always advance cursor to oldest seen — whether we processed or skipped
           channelScanCursors.set(ch.channelId, oldestMsgId);
-          // Not truly exhausted; there may be older messages
           allExhausted = false;
         }
-        // If oldestMsgId === null, the channel has no messages at all → stay exhausted
+        if (processedAny || cappedEarly) {
+          anyProcessed = true;
+          allExhausted = false;
+        }
+        // If oldestMsgId === null, this channel had no messages → stay exhausted
       }
 
-      void anyProcessed; // used only for logging below
-
       if (allExhausted) {
-        // Every channel is empty; wait longer before polling again
-        logger.info("Historical scanner: all channels exhausted, waiting 120s");
-        await sleep(120_000);
+        // Every channel is empty; wait before polling again
+        logger.info("Historical scanner: all channels exhausted, waiting 60s");
+        await sleep(60_000);
+      } else if (anyProcessed) {
+        // Found work — loop back quickly for next round-robin pass
+        await sleep(500);
       } else {
-        // Either found new content, or still have older history to explore
-        await sleep(10_000);
+        // All messages already processed in this pass; short wait
+        await sleep(3_000);
       }
     } catch (err) {
       logger.warn({ err }, "Historical scanner cycle failed");
