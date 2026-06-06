@@ -18,7 +18,7 @@ import {
   blacklistedBinsTable,
   pausedPrefixesTable,
 } from "@workspace/db";
-import { eq, desc, and, inArray } from "drizzle-orm";
+import { eq, desc, and, inArray, sql } from "drizzle-orm";
 import { logger } from "./logger.js";
 
 // ── Utilities ─────────────────────────────────────────────────────────────────
@@ -179,6 +179,11 @@ let lastExtracted: string | null = null;
 
 // Per-channel historical scan cursors (in-memory, resets on pipeline restart).
 const channelScanCursors = new Map<string, number>();
+
+// Timestamp of the last live source-channel message that contained a 16-digit
+// number.  Historical scanner checks this and yields whenever a live message
+// just arrived so new strings always get priority.
+let lastLiveMessageAt = 0;
 
 // ── Session Queue State ────────────────────────────────────────────────────────
 // Queued batchIds waiting to be sent when the current session timer allows.
@@ -1549,14 +1554,17 @@ async function processExtractedString(
   lineFilter: string,
   client: TelegramClient,
 ): Promise<void> {
-  // ── Blacklist check ──────────────────────────────────────────────────────────
+  // ── Blacklist check (6-digit prefix) ─────────────────────────────────────────
+  // If the first 6 digits of `extracted` match any banned bin's first 6 digits,
+  // drop it immediately — never send to validator.
+  const bin6 = extracted.slice(0, 6);
   const [banned] = await db
     .select()
     .from(blacklistedBinsTable)
-    .where(eq(blacklistedBinsTable.bin, extracted))
+    .where(sql`LEFT(${blacklistedBinsTable.bin}, 6) = ${bin6}`)
     .limit(1);
   if (banned) {
-    await logActivity("skip", `Blacklisted bin skipped: ${extracted}`);
+    await logActivity("skip", `Banned prefix ${bin6} matched (${banned.bin}) — skipping ${extracted}`);
     return;
   }
 
@@ -1707,8 +1715,16 @@ async function scanChannelHistory(
         await processExtractedString(match, generatorBot, lineFilter, client);
       }
 
-      // Pace historical processing: give the event handler time to breathe
-      await sleep(2000);
+      // Pace historical processing: give the event handler time to breathe.
+      // If a fresh live message arrived in the last 45s, pause longer so new
+      // strings always get priority over historical ones.
+      const sinceLastLive = Date.now() - lastLiveMessageAt;
+      if (sinceLastLive < 45_000) {
+        logger.info({ sinceLastLiveSec: Math.round(sinceLastLive / 1000) }, "Historical scanner yielding — live message recently received");
+        await sleep(45_000 - sinceLastLive); // wait until the 45s window clears
+      } else {
+        await sleep(2000);
+      }
     }
   } catch (err) {
     logger.warn({ err, channelId }, "Error iterating channel history (will retry)");
@@ -1937,6 +1953,9 @@ export async function startPipeline(): Promise<void> {
     const matches = text.match(/\b\d{16,}\b/g);
 
     if (matches && matches.length > 0) {
+      // Mark that a fresh live message arrived — historical scanner will yield
+      lastLiveMessageAt = Date.now();
+
       // Re-read config on each message so bot/filter changes take effect without restart
       const [cfg] = await db.select().from(pipelineConfigsTable).limit(1);
       const generatorBot = cfg?.generatorBot ?? "@Zenithv1Bot";
