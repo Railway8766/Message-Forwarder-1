@@ -28,6 +28,9 @@ export const pipelineConfigsTable = pgTable("pipeline_configs", {
   validatorBot: text("validator_bot").notNull().default(""),
   validatorPrefix: text("validator_prefix").notNull().default(""),
   validatorDelaySec: integer("validator_delay_sec").notNull().default(5),
+  // Recheck bot (re-checks banned bins; sends first 6 digits, no prefix)
+  recheckBot: text("recheck_bot").notNull().default(""),
+  recheckDelaySec: integer("recheck_delay_sec").notNull().default(10),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 

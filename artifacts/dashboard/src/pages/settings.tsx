@@ -36,6 +36,8 @@ const configSchema = z.object({
   validatorBot: z.string().default(""),
   validatorPrefix: z.string().default(""),
   validatorDelaySec: z.coerce.number().min(1).max(300).default(5),
+  recheckBot: z.string().default(""),
+  recheckDelaySec: z.coerce.number().min(1).max(300).default(10),
 });
 
 const channelSchema = z.object({
@@ -875,6 +877,8 @@ export default function Settings() {
       validatorBot: "",
       validatorPrefix: "",
       validatorDelaySec: 5,
+      recheckBot: "",
+      recheckDelaySec: 10,
     },
   });
 
@@ -896,6 +900,8 @@ export default function Settings() {
         validatorBot: (config as any).validatorBot ?? "",
         validatorPrefix: (config as any).validatorPrefix ?? "",
         validatorDelaySec: (config as any).validatorDelaySec ?? 5,
+        recheckBot: (config as any).recheckBot ?? "",
+        recheckDelaySec: (config as any).recheckDelaySec ?? 10,
       });
     }
   }, [config, form]);
@@ -1260,6 +1266,49 @@ export default function Settings() {
                       </FormItem>
                     )}
                   />
+                </div>
+
+                {/* Recheck Bot */}
+                <div className="border border-border/30 bg-muted/5 p-4 space-y-4">
+                  <div>
+                    <p className="text-xs uppercase text-muted-foreground tracking-wider font-semibold">Recheck Bot</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Separate system that re-examines banned bins. Sends the first 6 digits of each blacklisted bin (no prefix) to this bot, one at a time.
+                      ✅ → dispatches directly to /gen (2 chances). ❌ → stays banned. Leave empty to disable.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <FormField
+                      control={form.control}
+                      name="recheckBot"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs uppercase tracking-wider">Recheck Bot Username</FormLabel>
+                          <FormControl>
+                            <Input placeholder="@RecheckBot" {...field} />
+                          </FormControl>
+                          <FormDescription className="text-xs">Bot that receives just the 6-digit bin prefix, responds with ✅ or ❌.</FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="recheckDelaySec"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs uppercase tracking-wider">Send Interval (seconds)</FormLabel>
+                          <FormControl>
+                            <div className="flex items-center gap-2">
+                              <Input type="number" min={1} max={300} className="w-32" {...field} />
+                              <span className="text-sm text-muted-foreground">seconds between each recheck send</span>
+                            </div>
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
                 </div>
 
                 {/* Batch dispatch toggles */}

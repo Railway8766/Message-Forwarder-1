@@ -10,3 +10,4 @@ export * from "./scannedBotFile";
 export * from "./checker";
 export * from "./blacklistedBin";
 export * from "./pausedPrefix";
+export * from "./binRecheckResult";

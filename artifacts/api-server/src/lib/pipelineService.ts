@@ -17,6 +17,7 @@ import {
   scannedBotFilesTable,
   blacklistedBinsTable,
   pausedPrefixesTable,
+  binRecheckResultsTable,
 } from "@workspace/db";
 import { eq, desc, and, inArray, sql } from "drizzle-orm";
 import { logger } from "./logger.js";
@@ -1678,6 +1679,178 @@ async function processExtractedString(
   }
 }
 
+// ── Bin Recheck Scanner ───────────────────────────────────────────────────────
+//
+// Separate background loop.  Reads every entry in blacklisted_bins that has
+// not yet been rechecked (no row in bin_recheck_results for that bin6 prefix).
+// Sends just the first 6 digits to recheckBot (no command prefix).
+// ✅ → dispatch /gen directly + record pass (2 chances stored)
+// ❌ → record fail; bin stays banned forever
+// Old validator / main pipeline code is completely untouched.
+
+let _recheckSendMs = 0; // last time a message was sent to recheck bot
+
+async function _recheckDispatchGen(
+  bin8: string,
+  genBot: string,
+  lineFilter: string,
+  client: TelegramClient,
+): Promise<void> {
+  const command = `/gen ${bin8} 25`;
+  let lastBotMsgId = 0;
+  try {
+    const pre = await client.getMessages(genBot, { limit: 1 });
+    lastBotMsgId = Number((pre as any[])[0]?.id ?? 0);
+  } catch { /* non-fatal */ }
+
+  await sleep(genDelaySec * 1_000);
+  await client.sendMessage(genBot, { message: command });
+  await sleep(2_500);
+
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline && pipelineRunning) {
+    try {
+      const msgs = await client.getMessages(genBot, { limit: 5 });
+      for (const msg of msgs as any[]) {
+        const msgId = Number((msg as any).id ?? 0);
+        if (msgId <= lastBotMsgId) continue;
+        let rawText: string = (msg as any)?.text ?? (msg as any)?.message ?? "";
+        if ((msg as any)?.media) {
+          try {
+            const fd = await client.downloadMedia(msg as any, {} as any);
+            const ft = fd instanceof Buffer ? fd.toString("utf-8") : typeof fd === "string" ? fd : "";
+            if (ft) rawText = rawText ? `${rawText}\n${ft}` : ft;
+          } catch { /* non-fatal */ }
+        }
+        const lines = rawText.split("\n").map(cleanLine).filter((l) => matchesLineFilter(l, lineFilter) && l.length > 0);
+        if (lines.length > 0) {
+          await appendLines(lines);
+          await logActivity("recheck", `Recheck /gen ${bin8} → captured ${lines.length} line(s)`);
+          return;
+        }
+      }
+    } catch { /* non-fatal */ }
+    await sleep(1_500);
+  }
+  await logActivity("recheck", `Recheck /gen ${bin8} → no response within 30s`);
+}
+
+async function runRecheckScanner(client: TelegramClient): Promise<void> {
+  await sleep(8_000); // startup delay — let pipeline settle first
+  logger.info("Bin recheck scanner started");
+
+  while (pipelineRunning) {
+    try {
+      const [cfg] = await db.select().from(pipelineConfigsTable).limit(1);
+      const recheckBot = cfg?.recheckBot?.trim() ?? "";
+      const recheckDelaySec = cfg?.recheckDelaySec ?? 10;
+      const genBot = cfg?.generatorBot ?? "";
+      const lineFilter = cfg?.lineFilter ?? "\\d{9,}";
+
+      if (!recheckBot || !genBot) {
+        await sleep(30_000);
+        continue;
+      }
+
+      // Load already-rechecked bin6 prefixes (in memory for this cycle)
+      const doneRows = await db.select({ bin6: binRecheckResultsTable.bin6 }).from(binRecheckResultsTable);
+      const doneSet = new Set(doneRows.map((r) => r.bin6));
+
+      // Load all banned bins, deduplicate by bin6, skip already-rechecked
+      const allBanned = await db.select().from(blacklistedBinsTable);
+      const seen6 = new Set<string>();
+      const toCheck = allBanned.filter((row) => {
+        const b6 = row.bin.slice(0, 6);
+        if (doneSet.has(b6) || seen6.has(b6)) return false;
+        seen6.add(b6);
+        return true;
+      });
+
+      if (toCheck.length === 0) {
+        logger.info("Recheck scanner: nothing new to recheck, waiting 120s");
+        await sleep(120_000);
+        continue;
+      }
+
+      logger.info({ count: toCheck.length }, "Recheck scanner: starting cycle");
+
+      for (const row of toCheck) {
+        if (!pipelineRunning) break;
+
+        const bin6 = row.bin.slice(0, 6);
+        const bin8 = row.bin.slice(0, 8);
+
+        // Enforce minimum gap between sends
+        const elapsed = Date.now() - _recheckSendMs;
+        const gapMs = recheckDelaySec * 1_000;
+        if (elapsed < gapMs) await sleep(gapMs - elapsed);
+
+        // Snapshot last message in recheck bot chat
+        let lastMsgId = 0;
+        try {
+          const pre = await client.getMessages(recheckBot, { limit: 1 });
+          lastMsgId = Number((pre as any[])[0]?.id ?? 0);
+        } catch { /* non-fatal */ }
+
+        // Send just the 6 digits — no command prefix
+        try {
+          await client.sendMessage(recheckBot, { message: bin6 });
+        } catch (sendErr) {
+          logger.warn({ sendErr, bin6 }, "Recheck send failed — skipping");
+          continue;
+        }
+        _recheckSendMs = Date.now();
+        await logActivity("recheck", `Recheck → ${bin6}`);
+
+        // Poll up to 15s for ✅ or ❌
+        await sleep(1_500);
+        const deadline = Date.now() + 15_000;
+        let result: "pass" | "fail" | "timeout" = "timeout";
+
+        outer: while (Date.now() < deadline && pipelineRunning) {
+          try {
+            const msgs = await client.getMessages(recheckBot, { limit: 8 });
+            for (const msg of msgs as any[]) {
+              const msgId = Number((msg as any).id ?? 0);
+              if (msgId <= lastMsgId) continue;
+              const text: string = (msg as any).text ?? (msg as any).message ?? "";
+              if (text.includes("✅")) { result = "pass"; break outer; }
+              if (text.includes("❌")) { result = "fail"; break outer; }
+            }
+          } catch { /* non-fatal */ }
+          await sleep(1_000);
+        }
+
+        // Record result (ignore duplicate — same bin6 might race)
+        await db.insert(binRecheckResultsTable).values({
+          bin6,
+          fullBin: row.bin,
+          result,
+          dispatchesSent: result === "pass" ? 1 : 0,
+        }).onConflictDoNothing();
+
+        if (result === "pass") {
+          await logActivity("recheck", `✅ RECHECK PASS ${bin6} — dispatching /gen ${bin8}`);
+          // Invalidate filter cache so cache doesn't still block this bin
+          _filterCacheRefreshedAt = 0;
+          try {
+            await _recheckDispatchGen(bin8, genBot, lineFilter, client);
+          } catch (dispErr) {
+            logger.error({ dispErr }, "Recheck gen dispatch error");
+          }
+        } else {
+          await logActivity("recheck", `❌ RECHECK ${result.toUpperCase()} ${bin6} — stays banned`);
+        }
+      }
+    } catch (err) {
+      logger.warn({ err }, "Recheck scanner cycle error");
+      await sleep(30_000);
+    }
+  }
+
+  logger.info("Bin recheck scanner stopped");
+}
+
 // ── Historical message scanner ────────────────────────────────────────────────
 //
 // Scans source channels for old messages with 16-digit numbers that the live
@@ -1994,6 +2167,9 @@ export async function startPipeline(): Promise<void> {
 
   // Historical scanner runs in background — non-blocking
   void runHistoricalScanner(client);
+
+  // Recheck scanner runs in background — completely separate from main pipeline
+  void runRecheckScanner(client);
 
   // Monitor destination bot for CHARGED hits + file re-capture
   const destBotForMonitor = config?.destinationBot;

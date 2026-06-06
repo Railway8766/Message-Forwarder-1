@@ -156,12 +156,14 @@ router.get("/pipeline/config", async (_req, res): Promise<void> => {
     validatorBot: config.validatorBot ?? "",
     validatorPrefix: config.validatorPrefix ?? "",
     validatorDelaySec: config.validatorDelaySec ?? 5,
+    recheckBot: config.recheckBot ?? "",
+    recheckDelaySec: config.recheckDelaySec ?? 10,
     updatedAt: config.updatedAt.toISOString(),
   });
 });
 
 router.put("/pipeline/config", async (req, res): Promise<void> => {
-  const { generatorBot, destinationBot, batchSize, lineFilter, genDelaySec, sendBatchToBot, autoQueueChecker, validatorBot, validatorPrefix, validatorDelaySec } =
+  const { generatorBot, destinationBot, batchSize, lineFilter, genDelaySec, sendBatchToBot, autoQueueChecker, validatorBot, validatorPrefix, validatorDelaySec, recheckBot, recheckDelaySec } =
     req.body as {
       generatorBot?: string;
       destinationBot?: string;
@@ -173,6 +175,8 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
       validatorBot?: string;
       validatorPrefix?: string;
       validatorDelaySec?: number;
+      recheckBot?: string;
+      recheckDelaySec?: number;
     };
 
   if (!generatorBot || !destinationBot) {
@@ -209,6 +213,8 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
         validatorBot: validatorBot ?? existing.validatorBot ?? "",
         validatorPrefix: validatorPrefix ?? existing.validatorPrefix ?? "",
         validatorDelaySec: validatorDelaySec ?? existing.validatorDelaySec ?? 5,
+        recheckBot: recheckBot ?? existing.recheckBot ?? "",
+        recheckDelaySec: recheckDelaySec ?? existing.recheckDelaySec ?? 10,
       })
       .where(eq(pipelineConfigsTable.id, existing.id))
       .returning();
@@ -224,6 +230,8 @@ router.put("/pipeline/config", async (req, res): Promise<void> => {
       validatorBot: updated.validatorBot ?? "",
       validatorPrefix: updated.validatorPrefix ?? "",
       validatorDelaySec: updated.validatorDelaySec ?? 5,
+      recheckBot: updated.recheckBot ?? "",
+      recheckDelaySec: updated.recheckDelaySec ?? 10,
       updatedAt: updated.updatedAt.toISOString(),
     });
   } else {
