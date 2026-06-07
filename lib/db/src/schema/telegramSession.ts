@@ -5,6 +5,7 @@ import { z } from "zod/v4";
 export const telegramSessionsTable = pgTable("telegram_sessions", {
   id: serial("id").primaryKey(),
   sessionString: text("session_string").notNull(),
+  role: text("role").notNull().default("primary"),
   phone: text("phone"),
   username: text("username"),
   firstName: text("first_name"),

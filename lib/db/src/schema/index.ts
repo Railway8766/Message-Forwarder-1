@@ -11,3 +11,5 @@ export * from "./checker";
 export * from "./blacklistedBin";
 export * from "./pausedPrefix";
 export * from "./binRecheckResult";
+export * from "./couponCheckConfig";
+export * from "./couponCheckQueue";

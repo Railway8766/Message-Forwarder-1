@@ -8,6 +8,7 @@ import Dashboard from "@/pages/dashboard";
 import Batches from "@/pages/batches";
 import Settings from "@/pages/settings";
 import Checker from "@/pages/checker";
+import CouponCheck from "@/pages/coupon-check";
 import { AuthGuard } from "@/components/auth-guard";
 import { AppLayout } from "@/components/layout";
 
@@ -21,6 +22,7 @@ function ProtectedRoutes() {
         <Route path="/batches" component={Batches} />
         <Route path="/settings" component={Settings} />
         <Route path="/checker" component={Checker} />
+        <Route path="/coupon-check" component={CouponCheck} />
         <Route component={NotFound} />
       </Switch>
     </AppLayout>

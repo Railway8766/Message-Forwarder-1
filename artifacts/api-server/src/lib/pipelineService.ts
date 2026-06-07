@@ -41,7 +41,7 @@ function getEncryptionKey(): Buffer {
   return createHash("sha256").update(secret).digest();
 }
 
-function encryptSession(plain: string): string {
+export function encryptSession(plain: string): string {
   const iv = randomBytes(16);
   const cipher = createCipheriv("aes-256-cbc", getEncryptionKey(), iv);
   const encrypted = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
@@ -727,9 +727,10 @@ export async function verifyCode(
   const sessionString = encryptSession(plainSession);
   const me = await client.getMe();
 
-  await db.delete(telegramSessionsTable);
+  await db.delete(telegramSessionsTable).where(eq(telegramSessionsTable.role, "primary"));
   await db.insert(telegramSessionsTable).values({
     sessionString,
+    role: "primary",
     phone: (me as { phone?: string }).phone ?? phone,
     username: (me as { username?: string }).username ?? null,
     firstName: (me as { firstName?: string }).firstName ?? null,
@@ -760,9 +761,10 @@ export async function importSession(sessionString: string): Promise<AuthState> {
     const me = await client.getMe();
     const encrypted = encryptSession(sessionString.trim());
 
-    await db.delete(telegramSessionsTable);
+    await db.delete(telegramSessionsTable).where(eq(telegramSessionsTable.role, "primary"));
     await db.insert(telegramSessionsTable).values({
       sessionString: encrypted,
+      role: "primary",
       phone: (me as { phone?: string }).phone ?? null,
       username: (me as { username?: string }).username ?? null,
       firstName: (me as { firstName?: string }).firstName ?? null,
@@ -785,7 +787,7 @@ export async function logout(): Promise<void> {
   if (monitorClient) {
     await stopPipeline();
   }
-  await db.delete(telegramSessionsTable);
+  await db.delete(telegramSessionsTable).where(eq(telegramSessionsTable.role, "primary"));
 }
 
 // ── Status ────────────────────────────────────────────────────────────────────

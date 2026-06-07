@@ -1,0 +1,580 @@
+import { useState, useEffect, useCallback } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { toast } from "@/hooks/use-toast";
+import { Loader2, Send, RefreshCw, Trash2, SkipForward, LogOut, Upload, ChevronRight, X, CheckCircle2, Clock, AlertCircle, Zap } from "lucide-react";
+
+const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
+const apiUrl = (path: string) => `${BASE}${path}`;
+
+function fmt(ms: number | null) {
+  if (!ms || ms <= 0) return "—";
+  const s = Math.ceil(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60), r = s % 60;
+  return r > 0 ? `${m}m ${r}s` : `${m}m`;
+}
+
+// ── Status badge ──────────────────────────────────────────────────────────────
+function StatusBadge({ status }: { status: string }) {
+  if (status === "sent") return <Badge className="bg-green-500/15 text-green-400 border-green-500/30 font-mono text-xs">sent</Badge>;
+  if (status === "sending") return <Badge className="bg-blue-500/15 text-blue-400 border-blue-500/30 font-mono text-xs animate-pulse">sending</Badge>;
+  if (status === "failed") return <Badge className="bg-red-500/15 text-red-400 border-red-500/30 font-mono text-xs">failed</Badge>;
+  if (status === "cancelled") return <Badge className="bg-zinc-500/15 text-zinc-400 border-zinc-500/30 font-mono text-xs">cancelled</Badge>;
+  return <Badge className="bg-yellow-500/15 text-yellow-400 border-yellow-500/30 font-mono text-xs">pending</Badge>;
+}
+
+export default function CouponCheck() {
+  const qc = useQueryClient();
+
+  // ── Auth state ──────────────────────────────────────────────────────────────
+  const { data: authStatus, refetch: refetchAuth } = useQuery({
+    queryKey: ["cc-auth"],
+    queryFn: async () => {
+      const r = await fetch(apiUrl("/coupon-check/auth/status"));
+      return r.json();
+    },
+    refetchInterval: 8000,
+  });
+
+  const [phone, setPhone] = useState("");
+  const [otp, setOtp] = useState("");
+  const [password, setPassword] = useState("");
+  const [sessionId, setSessionId] = useState("");
+  const [phoneCodeHash, setPhoneCodeHash] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [importStr, setImportStr] = useState("");
+  const [showImport, setShowImport] = useState(false);
+
+  const requestOtp = useMutation({
+    mutationFn: async () => {
+      const r = await fetch(apiUrl("/coupon-check/auth/request"), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone }),
+      });
+      if (!r.ok) throw new Error((await r.json()).error);
+      return r.json();
+    },
+    onSuccess: (data) => {
+      setSessionId(data.sessionId); setPhoneCodeHash(data.phoneCodeHash); setOtpSent(true);
+      toast({ title: "OTP sent to " + phone });
+    },
+    onError: (err: Error) => toast({ title: "Failed", description: err.message, variant: "destructive" }),
+  });
+
+  const verifyOtp = useMutation({
+    mutationFn: async () => {
+      const r = await fetch(apiUrl("/coupon-check/auth/verify"), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone, phoneCodeHash, code: otp, sessionId, password: password || null }),
+      });
+      if (!r.ok) throw new Error((await r.json()).error);
+      return r.json();
+    },
+    onSuccess: () => {
+      toast({ title: "Account added" });
+      setOtpSent(false); setPhone(""); setOtp(""); setPassword("");
+      refetchAuth(); qc.invalidateQueries({ queryKey: ["cc-auth"] });
+    },
+    onError: (err: Error) => toast({ title: "Verify failed", description: err.message, variant: "destructive" }),
+  });
+
+  const importSession = useMutation({
+    mutationFn: async () => {
+      const r = await fetch(apiUrl("/coupon-check/auth/import"), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionString: importStr }),
+      });
+      if (!r.ok) throw new Error((await r.json()).error);
+      return r.json();
+    },
+    onSuccess: () => {
+      toast({ title: "Session imported" }); setImportStr(""); setShowImport(false); refetchAuth();
+    },
+    onError: (err: Error) => toast({ title: "Import failed", description: err.message, variant: "destructive" }),
+  });
+
+  const logoutCC = useMutation({
+    mutationFn: async () => {
+      await fetch(apiUrl("/coupon-check/auth/logout"), { method: "POST" });
+    },
+    onSuccess: () => { toast({ title: "Account removed" }); refetchAuth(); },
+  });
+
+  // ── Config state ────────────────────────────────────────────────────────────
+  const { data: ccConfig, refetch: refetchConfig } = useQuery({
+    queryKey: ["cc-config"],
+    queryFn: async () => {
+      const r = await fetch(apiUrl("/coupon-check/config"));
+      return r.json();
+    },
+  });
+
+  const [botUsername, setBotUsername] = useState("");
+  const [couponsPerSec, setCouponsPerSec] = useState(0.75);
+  const [cooldownSec, setCooldownSec] = useState(60);
+
+  useEffect(() => {
+    if (ccConfig) {
+      setBotUsername(ccConfig.couponCheckBot ?? "");
+      setCouponsPerSec(ccConfig.couponsPerSec ?? 0.75);
+      setCooldownSec(ccConfig.cooldownSec ?? 60);
+    }
+  }, [ccConfig]);
+
+  const saveConfig = useMutation({
+    mutationFn: async (extra?: { navClickPath?: string; navPathLabels?: string }) => {
+      const r = await fetch(apiUrl("/coupon-check/config"), {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ couponCheckBot: botUsername, couponsPerSec, cooldownSec, ...extra }),
+      });
+      if (!r.ok) throw new Error((await r.json()).error);
+      return r.json();
+    },
+    onSuccess: () => { toast({ title: "Config saved" }); refetchConfig(); },
+    onError: (err: Error) => toast({ title: "Save failed", description: err.message, variant: "destructive" }),
+  });
+
+  // ── Nav path builder ────────────────────────────────────────────────────────
+  const [scanPath, setScanPath] = useState<number[]>([]);
+  const [scanLabels, setScanLabels] = useState<string[]>([]);
+  const [scanButtons, setScanButtons] = useState<Array<{ text: string; index: number }> | null>(null);
+  const [scanning, setScanning] = useState(false);
+
+  const startScan = useCallback(async (path: number[] = [], labels: string[] = []) => {
+    setScanning(true);
+    setScanButtons(null);
+    try {
+      const r = await fetch(apiUrl("/coupon-check/scan-menu"), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+      });
+      if (!r.ok) throw new Error((await r.json()).error);
+      const data = await r.json();
+      setScanPath(path);
+      setScanLabels(labels);
+      setScanButtons(data.buttons);
+    } catch (err: any) {
+      toast({ title: "Scan failed", description: err.message, variant: "destructive" });
+      setScanButtons([]);
+    } finally {
+      setScanning(false);
+    }
+  }, []);
+
+  const clickScanButton = useCallback((btn: { text: string; index: number }) => {
+    const newPath = [...scanPath, btn.index];
+    const newLabels = [...scanLabels, btn.text];
+    startScan(newPath, newLabels);
+  }, [scanPath, scanLabels, startScan]);
+
+  const savePath = useCallback(() => {
+    saveConfig.mutate({
+      navClickPath: JSON.stringify(scanPath),
+      navPathLabels: JSON.stringify(scanLabels),
+    });
+    setScanButtons(null);
+  }, [scanPath, scanLabels, saveConfig]);
+
+  const resetScan = useCallback(() => {
+    setScanPath([]); setScanLabels([]); setScanButtons(null);
+  }, []);
+
+  const currentNavPath: number[] = (() => {
+    try { return JSON.parse(ccConfig?.navClickPath ?? "[]"); } catch { return []; }
+  })();
+  const currentNavLabels: string[] = (() => {
+    try { return JSON.parse(ccConfig?.navPathLabels ?? "[]"); } catch { return []; }
+  })();
+
+  // ── Queue state ─────────────────────────────────────────────────────────────
+  const { data: queueStatus, refetch: refetchQueue } = useQuery({
+    queryKey: ["cc-queue"],
+    queryFn: async () => {
+      const r = await fetch(apiUrl("/coupon-check/queue"));
+      return r.json();
+    },
+    refetchInterval: 5000,
+  });
+
+  const enqueueAll = useMutation({
+    mutationFn: async () => {
+      const r = await fetch(apiUrl("/coupon-check/queue/enqueue-all"), { method: "POST" });
+      if (!r.ok) throw new Error((await r.json()).error);
+      return r.json();
+    },
+    onSuccess: (data) => {
+      toast({ title: `Enqueued ${data.count} batch(es)` });
+      qc.invalidateQueries({ queryKey: ["cc-queue"] });
+    },
+    onError: (err: Error) => toast({ title: "Enqueue failed", description: err.message, variant: "destructive" }),
+  });
+
+  const skipTimer = useMutation({
+    mutationFn: async () => {
+      await fetch(apiUrl("/coupon-check/queue/skip-timer"), { method: "POST" });
+    },
+    onSuccess: () => { toast({ title: "Timer skipped" }); qc.invalidateQueries({ queryKey: ["cc-queue"] }); },
+  });
+
+  const clearQueue = useMutation({
+    mutationFn: async () => {
+      await fetch(apiUrl("/coupon-check/queue/clear"), { method: "POST" });
+    },
+    onSuccess: () => { toast({ title: "Queue cleared" }); qc.invalidateQueries({ queryKey: ["cc-queue"] }); },
+  });
+
+  const sendManual = useMutation({
+    mutationFn: async (batchId: number) => {
+      const r = await fetch(apiUrl("/coupon-check/send-file"), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ batchId }),
+      });
+      if (!r.ok) throw new Error((await r.json()).error);
+      return r.json();
+    },
+    onSuccess: () => { toast({ title: "File sent" }); qc.invalidateQueries({ queryKey: ["cc-queue"] }); },
+    onError: (err: Error) => toast({ title: "Send failed", description: err.message, variant: "destructive" }),
+  });
+
+  const enqueueSingle = useMutation({
+    mutationFn: async (batchId: number) => {
+      const r = await fetch(apiUrl("/coupon-check/queue/enqueue-batch"), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ batchId }),
+      });
+      if (!r.ok) throw new Error((await r.json()).error);
+    },
+    onSuccess: () => { toast({ title: "Batch queued" }); qc.invalidateQueries({ queryKey: ["cc-queue"] }); },
+    onError: (err: Error) => toast({ title: "Queue failed", description: err.message, variant: "destructive" }),
+  });
+
+  const items: any[] = queueStatus?.items ?? [];
+  const remainingMs: number | null = queueStatus?.remainingMs ?? null;
+
+  return (
+    <div className="min-h-screen bg-background text-foreground font-mono">
+      <div className="border-b border-border/50 px-6 py-4 flex items-center gap-3">
+        <Zap className="w-5 h-5 text-primary" />
+        <div>
+          <h1 className="text-lg font-bold tracking-tight uppercase">COUPON CHECK BOT</h1>
+          <p className="text-xs text-muted-foreground">Send batch files to a fast checker bot via a second Telegram account</p>
+        </div>
+      </div>
+
+      <div className="p-6 space-y-6 max-w-4xl">
+
+        {/* ── Account Setup ── */}
+        <section className="border border-border/30 bg-card/30">
+          <div className="px-4 py-3 border-b border-border/30 flex items-center justify-between">
+            <p className="text-xs uppercase tracking-wider font-semibold text-muted-foreground">Second Telegram Account</p>
+            {authStatus?.loggedIn && (
+              <Button variant="ghost" size="sm" className="h-7 text-xs gap-1 text-destructive hover:text-destructive" onClick={() => logoutCC.mutate()}>
+                <LogOut className="w-3 h-3" /> Remove
+              </Button>
+            )}
+          </div>
+          <div className="p-4">
+            {authStatus?.loggedIn ? (
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="w-4 h-4 text-green-400" />
+                <div>
+                  <p className="text-sm font-semibold">{authStatus.firstName || authStatus.username || authStatus.phone}</p>
+                  <p className="text-xs text-muted-foreground">{authStatus.phone} {authStatus.username ? `· @${authStatus.username}` : ""}</p>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <p className="text-xs text-muted-foreground">Add the Telegram account registered with the coupon check bot.</p>
+                {!otpSent ? (
+                  <div className="space-y-3">
+                    <div className="flex gap-2">
+                      <Input
+                        placeholder="+1234567890" value={phone} onChange={(e) => setPhone(e.target.value)}
+                        className="font-mono text-sm max-w-[220px]"
+                      />
+                      <Button size="sm" onClick={() => requestOtp.mutate()} disabled={requestOtp.isPending || !phone}>
+                        {requestOtp.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Send OTP"}
+                      </Button>
+                    </div>
+                    <div className="border-t border-border/30 pt-3">
+                      <button className="text-xs text-muted-foreground underline underline-offset-2" onClick={() => setShowImport(!showImport)}>
+                        Import session string instead
+                      </button>
+                      {showImport && (
+                        <div className="flex gap-2 mt-2">
+                          <Input
+                            placeholder="GramJS session string…" value={importStr}
+                            onChange={(e) => setImportStr(e.target.value)} className="font-mono text-xs"
+                          />
+                          <Button size="sm" onClick={() => importSession.mutate()} disabled={importSession.isPending || !importStr.trim()}>
+                            {importSession.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Import"}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <p className="text-xs text-green-400">OTP sent to {phone}. Enter the code below.</p>
+                    <div className="flex gap-2 items-center">
+                      <Input placeholder="OTP code" value={otp} onChange={(e) => setOtp(e.target.value)} className="w-32 font-mono text-sm" />
+                      <Input placeholder="2FA password (if any)" value={password} onChange={(e) => setPassword(e.target.value)} className="w-44 font-mono text-sm" type="password" />
+                      <Button size="sm" onClick={() => verifyOtp.mutate()} disabled={verifyOtp.isPending || !otp}>
+                        {verifyOtp.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Verify"}
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setOtpSent(false)}>Back</Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* ── Bot Config ── */}
+        <section className="border border-border/30 bg-card/30">
+          <div className="px-4 py-3 border-b border-border/30">
+            <p className="text-xs uppercase tracking-wider font-semibold text-muted-foreground">Bot Configuration</p>
+          </div>
+          <div className="p-4 space-y-4">
+            <div className="flex gap-3 items-end">
+              <div className="space-y-1">
+                <label className="text-xs uppercase tracking-wider text-muted-foreground">Coupon Check Bot Username</label>
+                <Input
+                  placeholder="@CouponCheckBot" value={botUsername}
+                  onChange={(e) => setBotUsername(e.target.value)}
+                  className="font-mono text-sm w-56"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs uppercase tracking-wider text-muted-foreground">Speed (coupons/sec)</label>
+                <Input
+                  type="number" step="0.1" min="0.1" max="10" value={couponsPerSec}
+                  onChange={(e) => setCouponsPerSec(parseFloat(e.target.value) || 0.75)}
+                  className="font-mono text-sm w-28"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs uppercase tracking-wider text-muted-foreground">Cooldown (sec)</label>
+                <Input
+                  type="number" min="0" max="600" value={cooldownSec}
+                  onChange={(e) => setCooldownSec(parseInt(e.target.value) || 60)}
+                  className="font-mono text-sm w-24"
+                />
+              </div>
+              <Button size="sm" onClick={() => saveConfig.mutate()} disabled={saveConfig.isPending}>
+                {saveConfig.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Save"}
+              </Button>
+            </div>
+
+            {/* Current nav path */}
+            {currentNavPath.length > 0 && (
+              <div className="border border-border/30 bg-muted/5 p-3 space-y-1">
+                <p className="text-xs uppercase tracking-wider text-muted-foreground">Current Button Path</p>
+                <div className="flex flex-wrap gap-1 items-center mt-1">
+                  {currentNavLabels.map((label, i) => (
+                    <span key={i} className="flex items-center gap-1">
+                      <span className="text-xs bg-primary/10 text-primary border border-primary/20 px-2 py-0.5">{label}</span>
+                      {i < currentNavLabels.length - 1 && <ChevronRight className="w-3 h-3 text-muted-foreground" />}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Nav path builder */}
+            <div className="border border-border/30 bg-muted/5 p-3 space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs uppercase tracking-wider text-muted-foreground">Configure Button Path</p>
+                <div className="flex gap-2">
+                  {scanButtons !== null && (
+                    <Button size="sm" variant="ghost" className="h-7 text-xs gap-1" onClick={resetScan}>
+                      <X className="w-3 h-3" /> Reset
+                    </Button>
+                  )}
+                  <Button
+                    size="sm" variant="outline" className="h-7 text-xs gap-1"
+                    onClick={() => startScan([], [])}
+                    disabled={scanning || !botUsername || !authStatus?.loggedIn}
+                  >
+                    {scanning ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                    Send Test File
+                  </Button>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Sends a dummy .txt file to the bot and shows the options it returns. Click through the buttons to build your path, then save.
+              </p>
+
+              {/* Built path so far */}
+              {scanLabels.length > 0 && (
+                <div className="flex flex-wrap gap-1 items-center">
+                  <span className="text-xs text-muted-foreground">Path:</span>
+                  {scanLabels.map((label, i) => (
+                    <span key={i} className="flex items-center gap-1">
+                      <span className="text-xs bg-primary/10 text-primary border border-primary/20 px-2 py-0.5">{label}</span>
+                      {i < scanLabels.length - 1 && <ChevronRight className="w-3 h-3 text-muted-foreground" />}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Buttons from scan */}
+              {scanning && (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Sending dummy file and waiting for bot response…
+                </div>
+              )}
+              {scanButtons !== null && !scanning && (
+                <div className="space-y-2">
+                  {scanButtons.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No buttons detected in bot response.</p>
+                  ) : (
+                    <>
+                      <p className="text-xs text-muted-foreground">Click a button to add it to the path:</p>
+                      <div className="flex flex-wrap gap-2">
+                        {scanButtons.map((btn) => (
+                          <Button
+                            key={btn.index} size="sm" variant="outline"
+                            className="h-7 text-xs font-mono"
+                            onClick={() => clickScanButton(btn)}
+                          >
+                            {btn.text}
+                          </Button>
+                        ))}
+                      </div>
+                      <div className="flex gap-2 pt-1">
+                        <Button size="sm" className="h-7 text-xs gap-1" onClick={savePath} disabled={scanLabels.length === 0}>
+                          Save Path ({scanLabels.length} step{scanLabels.length !== 1 ? "s" : ""})
+                        </Button>
+                        <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => startScan(scanPath, scanLabels)}>
+                          <RefreshCw className="w-3 h-3" /> Stop here
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* ── Queue ── */}
+        <section className="border border-border/30 bg-card/30">
+          <div className="px-4 py-3 border-b border-border/30 flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-3">
+              <p className="text-xs uppercase tracking-wider font-semibold text-muted-foreground">File Queue</p>
+              <div className="flex gap-2 text-xs">
+                {queueStatus && (
+                  <>
+                    <span className="text-yellow-400">{queueStatus.pending} pending</span>
+                    <span className="text-blue-400">{queueStatus.sending} sending</span>
+                    <span className="text-green-400">{queueStatus.sent} sent</span>
+                    {queueStatus.failed > 0 && <span className="text-red-400">{queueStatus.failed} failed</span>}
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              {remainingMs !== null && remainingMs > 0 && (
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground border border-border/30 px-2 py-1">
+                  <Clock className="w-3 h-3" />
+                  Next send in {fmt(remainingMs)}
+                </div>
+              )}
+              <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => skipTimer.mutate()} disabled={skipTimer.isPending}>
+                <SkipForward className="w-3 h-3" /> Skip Timer
+              </Button>
+              <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => clearQueue.mutate()} disabled={clearQueue.isPending}>
+                <Trash2 className="w-3 h-3" /> Clear Pending
+              </Button>
+              <Button size="sm" className="h-7 text-xs gap-1" onClick={() => enqueueAll.mutate()} disabled={enqueueAll.isPending}>
+                {enqueueAll.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+                Enqueue All Batches
+              </Button>
+            </div>
+          </div>
+
+          {items.length === 0 ? (
+            <div className="p-6 text-center text-xs text-muted-foreground">
+              No batches in queue. Click "Enqueue All Batches" to add all completed batches, or use the manual send below.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-border/30">
+                    <th className="text-left px-4 py-2 text-muted-foreground font-normal uppercase tracking-wider">Batch</th>
+                    <th className="text-left px-4 py-2 text-muted-foreground font-normal uppercase tracking-wider">Status</th>
+                    <th className="text-left px-4 py-2 text-muted-foreground font-normal uppercase tracking-wider">Queued</th>
+                    <th className="text-left px-4 py-2 text-muted-foreground font-normal uppercase tracking-wider">Sent</th>
+                    <th className="text-left px-4 py-2 text-muted-foreground font-normal uppercase tracking-wider">Error</th>
+                    <th className="px-4 py-2"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((item: any) => (
+                    <tr key={item.id} className="border-b border-border/20 hover:bg-muted/5">
+                      <td className="px-4 py-2 font-mono">#{item.batchId}</td>
+                      <td className="px-4 py-2"><StatusBadge status={item.status} /></td>
+                      <td className="px-4 py-2 text-muted-foreground">
+                        {item.queuedAt ? new Date(item.queuedAt).toLocaleString() : "—"}
+                      </td>
+                      <td className="px-4 py-2 text-muted-foreground">
+                        {item.sentAt ? new Date(item.sentAt).toLocaleString() : "—"}
+                      </td>
+                      <td className="px-4 py-2 text-red-400 max-w-[200px] truncate" title={item.errorMsg ?? ""}>
+                        {item.errorMsg ? item.errorMsg.slice(0, 60) : "—"}
+                      </td>
+                      <td className="px-4 py-2">
+                        {item.status === "pending" || item.status === "failed" ? (
+                          <Button
+                            size="sm" variant="outline" className="h-6 text-xs px-2 gap-1"
+                            onClick={() => sendManual.mutate(item.batchId)}
+                            disabled={sendManual.isPending}
+                          >
+                            <Send className="w-3 h-3" /> Send Now
+                          </Button>
+                        ) : item.status !== "sent" ? (
+                          <Button
+                            size="sm" variant="ghost" className="h-6 text-xs px-2 gap-1"
+                            onClick={() => enqueueSingle.mutate(item.batchId)}
+                            disabled={enqueueSingle.isPending}
+                          >
+                            Re-queue
+                          </Button>
+                        ) : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* ── Timer info ── */}
+        <section className="border border-border/30 bg-card/30 p-4">
+          <p className="text-xs uppercase tracking-wider font-semibold text-muted-foreground mb-3">How the Timer Works</p>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            After each file is sent, the system waits for the bot to finish processing before sending the next one.
+            Wait time = (lines in batch ÷ {couponsPerSec} coupons/sec) + {cooldownSec}s cooldown.
+            {items.filter((i: any) => i.status === "pending").length > 0 && queueStatus?.queueDepth > 0 ? (
+              <> Next batch sends automatically after the timer. Use <strong>Skip Timer</strong> to send immediately.</>
+            ) : null}
+          </p>
+          {queueStatus?.items?.some((i: any) => i.status === "pending") && (
+            <div className="mt-2 text-xs text-primary">
+              Example: 500 lines ÷ {couponsPerSec}/s = {Math.round(500 / couponsPerSec)}s processing + {cooldownSec}s cooldown = {Math.round(500 / couponsPerSec + cooldownSec)}s between sends
+            </div>
+          )}
+        </section>
+
+      </div>
+    </div>
+  );
+}
