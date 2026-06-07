@@ -375,7 +375,7 @@ export default function CouponCheck() {
                 </div>
               </div>
               <p className="text-xs text-muted-foreground">
-                Sends a dummy .txt file to the bot and shows the options it returns. Click through the buttons to build your path, then save.
+                Sends your oldest real batch file to the bot and shows the options it returns. Click through the buttons to build your path, then save.
               </p>
 
               {/* Built path so far */}
@@ -395,7 +395,7 @@ export default function CouponCheck() {
               {scanning && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <Loader2 className="w-3 h-3 animate-spin" />
-                  Sending dummy file and waiting for bot response…
+                  Sending batch file and waiting for bot response…
                 </div>
               )}
               {scanButtons !== null && !scanning && (

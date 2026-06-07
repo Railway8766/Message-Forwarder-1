@@ -232,7 +232,7 @@ async function clickCCButton(
   }
 }
 
-// ── Menu scanning (sends dummy file → returns button list) ────────────────────
+// ── Menu scanning (sends real batch file → returns button list) ───────────────
 
 export async function scanCCBotMenu(
   path: number[],
@@ -241,6 +241,31 @@ export async function scanCCBotMenu(
   const bot = cfg?.couponCheckBot?.trim();
   if (!bot) throw new Error("Coupon check bot not configured. Save the bot username in settings first.");
 
+  // Pick the oldest batch that has lines to use as a real trigger file
+  const firstLine = await db
+    .select({ batchId: batchLinesTable.batchId })
+    .from(batchLinesTable)
+    .orderBy(asc(batchLinesTable.batchId))
+    .limit(1);
+
+  let fileContent: string;
+  let fileName: string;
+
+  if (firstLine.length > 0) {
+    const batchId = firstLine[0]!.batchId;
+    const lines = await db
+      .select({ content: batchLinesTable.content })
+      .from(batchLinesTable)
+      .where(eq(batchLinesTable.batchId, batchId))
+      .orderBy(asc(batchLinesTable.sortOrder));
+    fileContent = lines.map((l) => l.content).join("\n");
+    fileName = `batch_${batchId}.txt`;
+  } else {
+    throw new Error("No batches found. Process a source file through the pipeline first, then configure the nav path.");
+  }
+
+  const fileBuffer = Buffer.from(fileContent, "utf-8");
+
   const client = await createCCClient();
   try {
     const preMsgs = await client.getMessages(bot, { limit: 5 });
@@ -248,11 +273,8 @@ export async function scanCCBotMenu(
     const preId = preBot ? Number(preBot.id) : 0;
     const preEdit = preBot ? ((preBot as any).editDate ?? 0) : 0;
 
-    // Send a small dummy .txt file to trigger the bot's option menu
-    const dummyContent = "4111111111111111\n5500005555555559\n4012888888881881\n";
-    const dummyBuffer = Buffer.from(dummyContent, "utf-8");
     await client.sendFile(bot, {
-      file: new CustomFile("test_batch.txt", dummyBuffer.length, "", dummyBuffer),
+      file: new CustomFile(fileName, fileBuffer.length, "", fileBuffer),
       forceDocument: true,
     });
 
