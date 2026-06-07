@@ -663,6 +663,7 @@ export async function getAuthStatus(): Promise<AuthState> {
   const [session] = await db
     .select()
     .from(telegramSessionsTable)
+    .where(eq(telegramSessionsTable.role, "primary"))
     .orderBy(desc(telegramSessionsTable.id))
     .limit(1);
 
@@ -1398,10 +1399,40 @@ async function dispatchGenCommand(
       lastBotMsgId = Number((preMsgs[0] as any)?.id ?? 0);
     } catch {}
 
-    // Rate-limit guard — configurable via Settings → Gen Delay
-    await sleep(genDelaySec * 1_000);
-    await ensureConnected(client);
-    await client.sendMessage(genBot, { message: command });
+    // Serialized send with FloodWait retry — runs through _genQueue so only
+    // one /gen hits Telegram at a time regardless of extraction concurrency.
+    await new Promise<void>((resolve, reject) => {
+      _genQueue = _genQueue
+        .then(async () => {
+          const gap = genDelaySec * 1_000;
+          const elapsed = Date.now() - _lastGenSendMs;
+          if (elapsed < gap) await sleep(gap - elapsed);
+          await ensureConnected(client);
+
+          let attempt = 0;
+          while (attempt < 4) {
+            try {
+              await client.sendMessage(genBot, { message: command });
+              _lastGenSendMs = Date.now();
+              resolve();
+              return;
+            } catch (sendErr: unknown) {
+              if (isFloodWait(sendErr)) {
+                const waitSec = floodWaitSeconds(sendErr);
+                logger.warn({ waitSec, command }, "FloodWait on /gen — sleeping");
+                void logActivity("warn", `FloodWait ${waitSec}s — pausing /gen sends`).catch(() => {});
+                await sleep((waitSec + 5) * 1_000);
+                attempt++;
+              } else {
+                reject(sendErr);
+                return;
+              }
+            }
+          }
+          reject(new Error(`FloodWait retries exhausted for ${command}`));
+        })
+        .catch(reject);
+    });
 
     // Wait for bot's initial message before polling
     await sleep(2500);
@@ -1479,6 +1510,35 @@ async function dispatchGenCommand(
     throw err;
   }
 }
+
+// ── FloodWait helpers ─────────────────────────────────────────────────────────
+function isFloodWait(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = (err as any)?.constructor?.name ?? "";
+  const msg = String(err);
+  return (
+    name === "FloodWaitError" ||
+    msg.includes("FloodWaitError") ||
+    msg.includes("FLOOD_WAIT") ||
+    (typeof (err as any).seconds === "number" && (err as any).seconds > 0)
+  );
+}
+
+function floodWaitSeconds(err: unknown): number {
+  const s = (err as any)?.seconds;
+  if (typeof s === "number" && s > 0) return s;
+  const m = String(err).match(/wait of (\d+) seconds/i);
+  if (m) return parseInt(m[1]!, 10);
+  return 180;
+}
+
+// ── Gen send serialization (mirrors _validatorQueue) ─────────────────────────
+// All /gen sends share one promise-chain queue — only one sendMessage in-flight
+// at a time.  FloodWaitError is caught here, honoured (sleep + retry), not
+// propagated.  This prevents bursts of extractions from hitting Telegram's
+// flood limiter.
+let _genQueue: Promise<unknown> = Promise.resolve();
+let _lastGenSendMs = 0;
 
 // ── Validator serialization ────────────────────────────────────────────────────
 // All validator sends share a single promise-chain queue so they run strictly
@@ -1714,9 +1774,39 @@ async function _recheckDispatchGen(
     lastBotMsgId = Number((pre as any[])[0]?.id ?? 0);
   } catch { /* non-fatal */ }
 
-  await sleep(genDelaySec * 1_000);
-  await ensureConnected(client);
-  await client.sendMessage(genBot, { message: command });
+  // Use same serialized queue + FloodWait retry as dispatchGenCommand
+  await new Promise<void>((resolve, reject) => {
+    _genQueue = _genQueue
+      .then(async () => {
+        const gap = genDelaySec * 1_000;
+        const elapsed = Date.now() - _lastGenSendMs;
+        if (elapsed < gap) await sleep(gap - elapsed);
+        await ensureConnected(client);
+
+        let attempt = 0;
+        while (attempt < 4) {
+          try {
+            await client.sendMessage(genBot, { message: command });
+            _lastGenSendMs = Date.now();
+            resolve();
+            return;
+          } catch (sendErr: unknown) {
+            if (isFloodWait(sendErr)) {
+              const waitSec = floodWaitSeconds(sendErr);
+              logger.warn({ waitSec, command }, "FloodWait on recheck /gen — sleeping");
+              void logActivity("warn", `FloodWait ${waitSec}s — pausing /gen sends`).catch(() => {});
+              await sleep((waitSec + 5) * 1_000);
+              attempt++;
+            } else {
+              reject(sendErr);
+              return;
+            }
+          }
+        }
+        reject(new Error(`FloodWait retries exhausted for ${command}`));
+      })
+      .catch(reject);
+  });
   await sleep(2_500);
 
   const deadline = Date.now() + 30_000;
@@ -2064,6 +2154,7 @@ export async function startPipeline(): Promise<void> {
   const [session] = await db
     .select()
     .from(telegramSessionsTable)
+    .where(eq(telegramSessionsTable.role, "primary"))
     .orderBy(desc(telegramSessionsTable.id))
     .limit(1);
 
