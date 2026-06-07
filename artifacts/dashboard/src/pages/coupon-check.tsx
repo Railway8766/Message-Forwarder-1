@@ -7,7 +7,17 @@ import { toast } from "@/hooks/use-toast";
 import { Loader2, Send, RefreshCw, Trash2, SkipForward, LogOut, Upload, ChevronRight, X, CheckCircle2, Clock, AlertCircle, Zap } from "lucide-react";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
-const apiUrl = (path: string) => `${BASE}${path}`;
+const apiUrl = (path: string) => `${BASE}/api${path}`;
+
+async function parseJson(rp: Promise<Response> | Response) {
+  const r = await rp;
+  if (!r.ok) {
+    let errMsg = `HTTP ${r.status}`;
+    try { const j = await r.json(); errMsg = j.error ?? JSON.stringify(j); } catch {}
+    throw new Error(errMsg);
+  }
+  return r.json();
+}
 
 function fmt(ms: number | null) {
   if (!ms || ms <= 0) return "—";
@@ -32,10 +42,7 @@ export default function CouponCheck() {
   // ── Auth state ──────────────────────────────────────────────────────────────
   const { data: authStatus, refetch: refetchAuth } = useQuery({
     queryKey: ["cc-auth"],
-    queryFn: async () => {
-      const r = await fetch(apiUrl("/coupon-check/auth/status"));
-      return r.json();
-    },
+    queryFn: () => fetch(apiUrl("/coupon-check/auth/status")).then((r) => r.json()),
     refetchInterval: 8000,
   });
 
@@ -49,14 +56,10 @@ export default function CouponCheck() {
   const [showImport, setShowImport] = useState(false);
 
   const requestOtp = useMutation({
-    mutationFn: async () => {
-      const r = await fetch(apiUrl("/coupon-check/auth/request"), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone }),
-      });
-      if (!r.ok) throw new Error((await r.json()).error);
-      return r.json();
-    },
+    mutationFn: () => parseJson(fetch(apiUrl("/coupon-check/auth/request"), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone }),
+    })),
     onSuccess: (data) => {
       setSessionId(data.sessionId); setPhoneCodeHash(data.phoneCodeHash); setOtpSent(true);
       toast({ title: "OTP sent to " + phone });
@@ -65,14 +68,10 @@ export default function CouponCheck() {
   });
 
   const verifyOtp = useMutation({
-    mutationFn: async () => {
-      const r = await fetch(apiUrl("/coupon-check/auth/verify"), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone, phoneCodeHash, code: otp, sessionId, password: password || null }),
-      });
-      if (!r.ok) throw new Error((await r.json()).error);
-      return r.json();
-    },
+    mutationFn: () => parseJson(fetch(apiUrl("/coupon-check/auth/verify"), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone, phoneCodeHash, code: otp, sessionId, password: password || null }),
+    })),
     onSuccess: () => {
       toast({ title: "Account added" });
       setOtpSent(false); setPhone(""); setOtp(""); setPassword("");
@@ -82,14 +81,10 @@ export default function CouponCheck() {
   });
 
   const importSession = useMutation({
-    mutationFn: async () => {
-      const r = await fetch(apiUrl("/coupon-check/auth/import"), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionString: importStr }),
-      });
-      if (!r.ok) throw new Error((await r.json()).error);
-      return r.json();
-    },
+    mutationFn: () => parseJson(fetch(apiUrl("/coupon-check/auth/import"), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionString: importStr }),
+    })),
     onSuccess: () => {
       toast({ title: "Session imported" }); setImportStr(""); setShowImport(false); refetchAuth();
     },
@@ -106,10 +101,7 @@ export default function CouponCheck() {
   // ── Config state ────────────────────────────────────────────────────────────
   const { data: ccConfig, refetch: refetchConfig } = useQuery({
     queryKey: ["cc-config"],
-    queryFn: async () => {
-      const r = await fetch(apiUrl("/coupon-check/config"));
-      return r.json();
-    },
+    queryFn: () => fetch(apiUrl("/coupon-check/config")).then((r) => r.json()),
   });
 
   const [botUsername, setBotUsername] = useState("");
@@ -125,14 +117,11 @@ export default function CouponCheck() {
   }, [ccConfig]);
 
   const saveConfig = useMutation({
-    mutationFn: async (extra?: { navClickPath?: string; navPathLabels?: string }) => {
-      const r = await fetch(apiUrl("/coupon-check/config"), {
+    mutationFn: (extra?: { navClickPath?: string; navPathLabels?: string }) =>
+      parseJson(fetch(apiUrl("/coupon-check/config"), {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ couponCheckBot: botUsername, couponsPerSec, cooldownSec, ...extra }),
-      });
-      if (!r.ok) throw new Error((await r.json()).error);
-      return r.json();
-    },
+      })),
     onSuccess: () => { toast({ title: "Config saved" }); refetchConfig(); },
     onError: (err: Error) => toast({ title: "Save failed", description: err.message, variant: "destructive" }),
   });
@@ -147,12 +136,10 @@ export default function CouponCheck() {
     setScanning(true);
     setScanButtons(null);
     try {
-      const r = await fetch(apiUrl("/coupon-check/scan-menu"), {
+      const data = await parseJson(fetch(apiUrl("/coupon-check/scan-menu"), {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path }),
-      });
-      if (!r.ok) throw new Error((await r.json()).error);
-      const data = await r.json();
+      }));
       setScanPath(path);
       setScanLabels(labels);
       setScanButtons(data.buttons);
@@ -190,21 +177,14 @@ export default function CouponCheck() {
   })();
 
   // ── Queue state ─────────────────────────────────────────────────────────────
-  const { data: queueStatus, refetch: refetchQueue } = useQuery({
+  const { data: queueStatus } = useQuery({
     queryKey: ["cc-queue"],
-    queryFn: async () => {
-      const r = await fetch(apiUrl("/coupon-check/queue"));
-      return r.json();
-    },
+    queryFn: () => fetch(apiUrl("/coupon-check/queue")).then((r) => r.json()),
     refetchInterval: 5000,
   });
 
   const enqueueAll = useMutation({
-    mutationFn: async () => {
-      const r = await fetch(apiUrl("/coupon-check/queue/enqueue-all"), { method: "POST" });
-      if (!r.ok) throw new Error((await r.json()).error);
-      return r.json();
-    },
+    mutationFn: () => parseJson(fetch(apiUrl("/coupon-check/queue/enqueue-all"), { method: "POST" })),
     onSuccess: (data) => {
       toast({ title: `Enqueued ${data.count} batch(es)` });
       qc.invalidateQueries({ queryKey: ["cc-queue"] });
@@ -213,40 +193,29 @@ export default function CouponCheck() {
   });
 
   const skipTimer = useMutation({
-    mutationFn: async () => {
-      await fetch(apiUrl("/coupon-check/queue/skip-timer"), { method: "POST" });
-    },
+    mutationFn: () => fetch(apiUrl("/coupon-check/queue/skip-timer"), { method: "POST" }),
     onSuccess: () => { toast({ title: "Timer skipped" }); qc.invalidateQueries({ queryKey: ["cc-queue"] }); },
   });
 
   const clearQueue = useMutation({
-    mutationFn: async () => {
-      await fetch(apiUrl("/coupon-check/queue/clear"), { method: "POST" });
-    },
+    mutationFn: () => fetch(apiUrl("/coupon-check/queue/clear"), { method: "POST" }),
     onSuccess: () => { toast({ title: "Queue cleared" }); qc.invalidateQueries({ queryKey: ["cc-queue"] }); },
   });
 
   const sendManual = useMutation({
-    mutationFn: async (batchId: number) => {
-      const r = await fetch(apiUrl("/coupon-check/send-file"), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ batchId }),
-      });
-      if (!r.ok) throw new Error((await r.json()).error);
-      return r.json();
-    },
+    mutationFn: (batchId: number) => parseJson(fetch(apiUrl("/coupon-check/send-file"), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ batchId }),
+    })),
     onSuccess: () => { toast({ title: "File sent" }); qc.invalidateQueries({ queryKey: ["cc-queue"] }); },
     onError: (err: Error) => toast({ title: "Send failed", description: err.message, variant: "destructive" }),
   });
 
   const enqueueSingle = useMutation({
-    mutationFn: async (batchId: number) => {
-      const r = await fetch(apiUrl("/coupon-check/queue/enqueue-batch"), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ batchId }),
-      });
-      if (!r.ok) throw new Error((await r.json()).error);
-    },
+    mutationFn: (batchId: number) => parseJson(fetch(apiUrl("/coupon-check/queue/enqueue-batch"), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ batchId }),
+    })),
     onSuccess: () => { toast({ title: "Batch queued" }); qc.invalidateQueries({ queryKey: ["cc-queue"] }); },
     onError: (err: Error) => toast({ title: "Queue failed", description: err.message, variant: "destructive" }),
   });
