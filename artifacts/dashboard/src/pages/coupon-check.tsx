@@ -401,7 +401,23 @@ export default function CouponCheck() {
               {scanButtons !== null && !scanning && (
                 <div className="space-y-2">
                   {scanButtons.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">No buttons detected in bot response.</p>
+                    <div className="space-y-2">
+                      <p className="text-xs text-muted-foreground">
+                        {scanLabels.length > 0
+                          ? "No further buttons — the bot accepted your selection. Save this path or reset to start over."
+                          : "No buttons detected in bot response."}
+                      </p>
+                      {scanLabels.length > 0 && (
+                        <div className="flex gap-2">
+                          <Button size="sm" className="h-7 text-xs gap-1" onClick={savePath}>
+                            <CheckCircle2 className="w-3 h-3" /> Save Path ({scanLabels.length} step{scanLabels.length !== 1 ? "s" : ""})
+                          </Button>
+                          <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={resetScan}>
+                            <X className="w-3 h-3" /> Reset
+                          </Button>
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <>
                       <p className="text-xs text-muted-foreground">Click a button to add it to the path:</p>
