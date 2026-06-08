@@ -142,10 +142,16 @@ export async function getCCConfig() {
   return cfg ?? null;
 }
 
+// ── Action sequence type ──────────────────────────────────────────────────────
+
+export type ActionStep =
+  | { type: "send_text"; text: string }
+  | { type: "send_file" }
+  | { type: "click_button"; index: number; label: string };
+
 export async function upsertCCConfig(data: {
   couponCheckBot?: string;
-  navClickPath?: string;
-  navPathLabels?: string;
+  actionSequence?: string;
   couponsPerSec?: number;
   cooldownSec?: number;
 }) {
@@ -232,128 +238,181 @@ async function clickCCButton(
   }
 }
 
-// ── Menu scanning (sends real batch file → returns button list) ───────────────
+// ── Scan: execute steps and return bot buttons ────────────────────────────────
 
-export async function scanCCBotMenu(
-  path: number[],
-): Promise<{ buttons: Array<{ text: string; index: number }>; level: number }> {
-  const cfg = await getCCConfig();
-  const bot = cfg?.couponCheckBot?.trim();
-  if (!bot) throw new Error("Coupon check bot not configured. Save the bot username in settings first.");
-
-  // Pick the oldest batch that has lines to use as a real trigger file
+async function getOldestBatchFile(): Promise<{ fileContent: string; fileName: string }> {
   const firstLine = await db
     .select({ batchId: batchLinesTable.batchId })
     .from(batchLinesTable)
     .orderBy(asc(batchLinesTable.batchId))
     .limit(1);
-
-  let fileContent: string;
-  let fileName: string;
-
-  if (firstLine.length > 0) {
-    const batchId = firstLine[0]!.batchId;
-    const lines = await db
-      .select({ content: batchLinesTable.content })
-      .from(batchLinesTable)
-      .where(eq(batchLinesTable.batchId, batchId))
-      .orderBy(asc(batchLinesTable.sortOrder));
-    fileContent = lines.map((l) => l.content).join("\n");
-    fileName = `batch_${batchId}.txt`;
-  } else {
-    throw new Error("No batches found. Process a source file through the pipeline first, then configure the nav path.");
+  if (firstLine.length === 0) {
+    throw new Error("No batches found. Process a source file through the pipeline first.");
   }
+  const batchId = firstLine[0]!.batchId;
+  const lines = await db
+    .select({ content: batchLinesTable.content })
+    .from(batchLinesTable)
+    .where(eq(batchLinesTable.batchId, batchId))
+    .orderBy(asc(batchLinesTable.sortOrder));
+  return {
+    fileContent: lines.map((l) => l.content).join("\n"),
+    fileName: `batch_${batchId}.txt`,
+  };
+}
 
-  const fileBuffer = Buffer.from(fileContent, "utf-8");
+export async function scanAfterSteps(
+  steps: ActionStep[],
+): Promise<{ buttons: Array<{ text: string; index: number }> }> {
+  const cfg = await getCCConfig();
+  const bot = cfg?.couponCheckBot?.trim();
+  if (!bot) throw new Error("Coupon check bot not configured. Save the bot username in settings first.");
+
+  const { fileContent, fileName } = await getOldestBatchFile();
 
   const client = await createCCClient();
   try {
+    // Snapshot latest bot message before executing
     const preMsgs = await client.getMessages(bot, { limit: 5 });
+    let refId = 0;
+    let refEdit = 0;
     const preBot = (preMsgs as any[]).filter((m: any) => !m.out)[0];
-    const preId = preBot ? Number(preBot.id) : 0;
-    const preEdit = preBot ? ((preBot as any).editDate ?? 0) : 0;
+    if (preBot) { refId = Number(preBot.id); refEdit = (preBot as any).editDate ?? 0; }
 
-    await client.sendFile(bot, {
-      file: new CustomFile(fileName, fileBuffer.length, "", fileBuffer),
-      forceDocument: true,
-    });
+    let currentMsg: any = preBot ?? null;
 
-    await sleep(1_500);
-    let currentMsg = await waitForCCBotResponse(client, bot, preId, preEdit, 20_000);
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]!;
+      if (step.type === "send_text") {
+        const bId = refId; const bEdit = refEdit;
+        await client.sendMessage(bot, { message: step.text });
+        await sleep(1_500);
+        currentMsg = await waitForCCBotResponse(client, bot, bId, bEdit, 20_000);
+        if (!(currentMsg as any).replyMarkup) {
+          await sleep(2_000);
+          const fresh = (await client.getMessages(bot, { limit: 8 })) as any[];
+          const fb = fresh.filter((m: any) => !m.out)[0];
+          if (fb && Number(fb.id) >= Number(currentMsg.id)) currentMsg = fb;
+        }
+        refId = Number(currentMsg.id); refEdit = (currentMsg as any).editDate ?? 0;
 
-    // Give extra time if no keyboard yet
-    if (!(currentMsg as any).replyMarkup) {
-      await sleep(2_500);
-      const fresh = (await client.getMessages(bot, { limit: 8 })) as any[];
-      const freshBot = fresh.filter((m: any) => !m.out)[0];
-      if (freshBot?.replyMarkup) currentMsg = freshBot;
+      } else if (step.type === "send_file") {
+        const bId = refId; const bEdit = refEdit;
+        const buf = Buffer.from(fileContent, "utf-8");
+        await client.sendFile(bot, { file: new CustomFile(fileName, buf.length, "", buf), forceDocument: true });
+        await sleep(1_500);
+        currentMsg = await waitForCCBotResponse(client, bot, bId, bEdit, 20_000);
+        if (!(currentMsg as any).replyMarkup) {
+          await sleep(2_500);
+          const fresh = (await client.getMessages(bot, { limit: 8 })) as any[];
+          const fb = fresh.filter((m: any) => !m.out)[0];
+          if (fb && Number(fb.id) >= Number(currentMsg.id)) currentMsg = fb;
+        }
+        refId = Number(currentMsg.id); refEdit = (currentMsg as any).editDate ?? 0;
+
+      } else if (step.type === "click_button") {
+        if (!currentMsg) throw new Error(`Scan step ${i}: no bot message to click`);
+        const bId = Number(currentMsg.id); const bEdit = (currentMsg as any).editDate ?? 0;
+        await clickCCButton(client, bot, currentMsg, step.index, `scan-${i}`);
+        await sleep(2_000);
+        currentMsg = await waitForCCBotKeyboard(client, bot, bId, bEdit, 25_000);
+        refId = Number(currentMsg.id); refEdit = (currentMsg as any).editDate ?? 0;
+      }
     }
 
-    // Click through path steps
-    for (let i = 0; i < path.length; i++) {
-      const btnIdx = path[i]!;
-      const beforeId = Number(currentMsg.id);
-      const beforeEdit = (currentMsg as any).editDate ?? 0;
-      await clickCCButton(client, bot, currentMsg, btnIdx, `scan-step-${i}`);
-      await sleep(2_000);
-      currentMsg = await waitForCCBotResponse(client, bot, beforeId, beforeEdit, 15_000);
-    }
-
-    const flat = flattenCCButtons((currentMsg as any).replyMarkup);
+    const flat = flattenCCButtons(currentMsg?.replyMarkup);
     return {
       buttons: flat.map((b: any, idx: number) => ({ text: b.text ?? `Button ${idx}`, index: idx })),
-      level: path.length,
     };
   } finally {
     try { await client.disconnect(); } catch {}
   }
 }
 
-// ── Nav sequence (after file send) ────────────────────────────────────────────
+// ── Action sequence executor ──────────────────────────────────────────────────
 
-async function runCCNavSequence(
-  client: TelegramClient, bot: string, afterMsgId: number, afterEditDate: number,
+async function runActionSequence(
+  client: TelegramClient,
+  bot: string,
+  steps: ActionStep[],
+  fileContent: string,
+  fileName: string,
 ): Promise<void> {
-  const cfg = await getCCConfig();
-  let clickPath: number[] = [];
-  let pathLabels: string[] = [];
-  try {
-    if (cfg?.navClickPath) clickPath = JSON.parse(cfg.navClickPath);
-    if (cfg?.navPathLabels) pathLabels = JSON.parse(cfg.navPathLabels);
-  } catch {}
-
-  if (clickPath.length === 0) {
-    logger.info({ bot }, "CC Nav: no path configured — skipping nav");
+  if (steps.length === 0) {
+    logger.info({ bot }, "CC Seq: no steps configured — skipping");
     return;
   }
 
-  await sleep(1_500);
-  let currentMsg = await waitForCCBotResponse(client, bot, afterMsgId, afterEditDate, 20_000);
+  // Track the last bot message so click_button steps know what to click
+  let currentMsg: any = null;
 
-  if (!(currentMsg as any).replyMarkup) {
-    await sleep(2_500);
-    const fresh = (await client.getMessages(bot, { limit: 8 })) as any[];
-    const freshBot = fresh.filter((m: any) => !m.out)[0];
-    if (freshBot?.replyMarkup) currentMsg = freshBot;
-  }
+  // snapshot before first step
+  const preMsgs = await client.getMessages(bot, { limit: 5 });
+  let refId = 0;
+  let refEdit = 0;
+  const firstBot = (preMsgs as any[]).filter((m: any) => !m.out)[0];
+  if (firstBot) { refId = Number(firstBot.id); refEdit = (firstBot as any).editDate ?? 0; }
 
-  for (let i = 0; i < clickPath.length; i++) {
-    const btnIdx = clickPath[i]!;
-    const label = pathLabels[i] ?? `step-${i}`;
-    const beforeId = Number(currentMsg.id);
-    const beforeEdit = (currentMsg as any).editDate ?? 0;
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]!;
+    const label = `step-${i}(${step.type})`;
 
-    await clickCCButton(client, bot, currentMsg, btnIdx, label);
+    if (step.type === "send_text") {
+      const beforeId = refId;
+      const beforeEdit = refEdit;
+      await client.sendMessage(bot, { message: step.text });
+      logger.info({ label, text: step.text }, "CC Seq: sent text");
+      await sleep(1_500);
+      currentMsg = await waitForCCBotResponse(client, bot, beforeId, beforeEdit, 20_000);
+      // Extra wait if no keyboard yet
+      if (!(currentMsg as any).replyMarkup) {
+        await sleep(2_000);
+        const fresh = (await client.getMessages(bot, { limit: 8 })) as any[];
+        const freshBot = fresh.filter((m: any) => !m.out)[0];
+        if (freshBot && Number(freshBot.id) >= Number(currentMsg.id)) currentMsg = freshBot;
+      }
+      refId = Number(currentMsg.id);
+      refEdit = (currentMsg as any).editDate ?? 0;
 
-    if (i < clickPath.length - 1) {
-      await sleep(2_500);
-      currentMsg = await waitForCCBotKeyboard(client, bot, beforeId, beforeEdit, 35_000);
-    } else {
-      await sleep(2_000);
+    } else if (step.type === "send_file") {
+      const beforeId = refId;
+      const beforeEdit = refEdit;
+      const buf = Buffer.from(fileContent, "utf-8");
+      await client.sendFile(bot, {
+        file: new CustomFile(fileName, buf.length, "", buf),
+        forceDocument: true,
+      });
+      logger.info({ label, fileName }, "CC Seq: sent file");
+      await sleep(1_500);
+      currentMsg = await waitForCCBotResponse(client, bot, beforeId, beforeEdit, 20_000);
+      if (!(currentMsg as any).replyMarkup) {
+        await sleep(2_500);
+        const fresh = (await client.getMessages(bot, { limit: 8 })) as any[];
+        const freshBot = fresh.filter((m: any) => !m.out)[0];
+        if (freshBot && Number(freshBot.id) >= Number(currentMsg.id)) currentMsg = freshBot;
+      }
+      refId = Number(currentMsg.id);
+      refEdit = (currentMsg as any).editDate ?? 0;
+
+    } else if (step.type === "click_button") {
+      if (!currentMsg) throw new Error(`CC Seq ${label}: no bot message to click on`);
+      const beforeId = Number(currentMsg.id);
+      const beforeEdit = (currentMsg as any).editDate ?? 0;
+      await clickCCButton(client, bot, currentMsg, step.index, label);
+      logger.info({ stepLabel: label, index: step.index, btnLabel: step.label }, "CC Seq: clicked button");
+      const isLast = i === steps.length - 1;
+      if (!isLast) {
+        await sleep(2_000);
+        currentMsg = await waitForCCBotKeyboard(client, bot, beforeId, beforeEdit, 35_000);
+        refId = Number(currentMsg.id);
+        refEdit = (currentMsg as any).editDate ?? 0;
+      } else {
+        await sleep(1_500);
+      }
     }
   }
 
-  logger.info({ bot, steps: clickPath.length }, "CC Nav: sequence completed");
+  logger.info({ bot, steps: steps.length }, "CC Seq: sequence completed");
 }
 
 // ── File sending ──────────────────────────────────────────────────────────────
@@ -380,27 +439,26 @@ export async function sendFileToCCBot(batchId: number): Promise<void> {
     .set({ status: "sending" })
     .where(eq(couponCheckQueueTable.batchId, batchId));
 
+  // Load action sequence from config
+  let steps: ActionStep[] = [];
+  try {
+    if (cfg?.actionSequence) steps = JSON.parse(cfg.actionSequence);
+  } catch {}
+
+  // If no sequence configured, default to just sending the file
+  if (steps.length === 0) steps = [{ type: "send_file" }];
+
   const client = await createCCClient();
   try {
-    const preMsgs = await client.getMessages(bot, { limit: 5 });
-    const preBot = (preMsgs as any[]).filter((m: any) => !m.out)[0];
-    const preId = preBot ? Number(preBot.id) : 0;
-    const preEdit = preBot ? ((preBot as any).editDate ?? 0) : 0;
-
-    await client.sendFile(bot, {
-      file: new CustomFile(fileName, buffer.length, "", buffer),
-      forceDocument: true,
-    });
-
-    logger.info({ batchId, bot, lines: lines.length }, "CC: file sent, running nav sequence");
-    await runCCNavSequence(client, bot, preId, preEdit);
+    logger.info({ batchId, bot, lines: lines.length, steps: steps.length }, "CC: running action sequence");
+    await runActionSequence(client, bot, steps, content, fileName);
 
     await db
       .update(couponCheckQueueTable)
       .set({ status: "sent", sentAt: new Date() })
       .where(eq(couponCheckQueueTable.batchId, batchId));
 
-    logger.info({ batchId }, "CC: batch sent and nav complete");
+    logger.info({ batchId }, "CC: batch sent and sequence complete");
   } catch (err) {
     await db
       .update(couponCheckQueueTable)

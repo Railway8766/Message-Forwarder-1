@@ -3,7 +3,8 @@ import {
   getCCAuthStatus, requestCCCode, verifyCCCode, importCCSession, logoutCC,
   getCCConfig, upsertCCConfig,
   getCCQueueStatus, enqueueAllBatches, enqueueSingleBatch, skipCCTimer, clearCCQueue,
-  sendFileToCCBot, scanCCBotMenu,
+  sendFileToCCBot, scanAfterSteps,
+  type ActionStep,
 } from "../lib/couponCheckService.js";
 
 const router: IRouter = Router();
@@ -58,33 +59,35 @@ router.post("/coupon-check/auth/logout", async (_req, res): Promise<void> => {
 router.get("/coupon-check/config", async (_req, res): Promise<void> => {
   const cfg = await getCCConfig();
   res.json(cfg ?? {
-    couponCheckBot: "", navClickPath: "[]", navPathLabels: "[]",
+    couponCheckBot: "", actionSequence: "[]",
     couponsPerSec: 0.75, cooldownSec: 60,
   });
 });
 
 router.put("/coupon-check/config", async (req, res): Promise<void> => {
-  const { couponCheckBot, navClickPath, navPathLabels, couponsPerSec, cooldownSec } = req.body as {
-    couponCheckBot?: string; navClickPath?: string; navPathLabels?: string;
+  const { couponCheckBot, actionSequence, couponsPerSec, cooldownSec } = req.body as {
+    couponCheckBot?: string; actionSequence?: string;
     couponsPerSec?: number; cooldownSec?: number;
   };
   try {
-    const cfg = await upsertCCConfig({ couponCheckBot, navClickPath, navPathLabels, couponsPerSec, cooldownSec });
+    const cfg = await upsertCCConfig({ couponCheckBot, actionSequence, couponsPerSec, cooldownSec });
     res.json(cfg);
   } catch (err) {
     res.status(400).json({ error: String(err) });
   }
 });
 
-// ── Menu scan ─────────────────────────────────────────────────────────────────
+// ── Sequence step scan ────────────────────────────────────────────────────────
+// Execute the given steps and return buttons from the bot's last response.
+// Use this to discover button options at any point in the sequence.
 
-router.post("/coupon-check/scan-menu", async (req, res): Promise<void> => {
-  const { path } = req.body as { path?: number[] };
+router.post("/coupon-check/scan-step", async (req, res): Promise<void> => {
+  const { steps } = req.body as { steps?: ActionStep[] };
   try {
-    const result = await scanCCBotMenu(path ?? []);
+    const result = await scanAfterSteps(steps ?? []);
     res.json(result);
   } catch (err) {
-    req.log.error({ err }, "CC scan-menu failed");
+    req.log.error({ err }, "CC scan-step failed");
     res.status(400).json({ error: String(err) });
   }
 });

@@ -117,64 +117,90 @@ export default function CouponCheck() {
   }, [ccConfig]);
 
   const saveConfig = useMutation({
-    mutationFn: (extra?: { navClickPath?: string; navPathLabels?: string }) =>
-      parseJson(fetch(apiUrl("/coupon-check/config"), {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ couponCheckBot: botUsername, couponsPerSec, cooldownSec, ...extra }),
-      })),
+    mutationFn: () => parseJson(fetch(apiUrl("/coupon-check/config"), {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ couponCheckBot: botUsername, couponsPerSec, cooldownSec }),
+    })),
     onSuccess: () => { toast({ title: "Config saved" }); refetchConfig(); },
     onError: (err: Error) => toast({ title: "Save failed", description: err.message, variant: "destructive" }),
   });
 
-  // ── Nav path builder ────────────────────────────────────────────────────────
-  const [scanPath, setScanPath] = useState<number[]>([]);
-  const [scanLabels, setScanLabels] = useState<string[]>([]);
-  const [scanButtons, setScanButtons] = useState<Array<{ text: string; index: number }> | null>(null);
-  const [scanning, setScanning] = useState(false);
+  // ── Action sequence builder ──────────────────────────────────────────────────
+  type ActionStep =
+    | { type: "send_text"; text: string }
+    | { type: "send_file" }
+    | { type: "click_button"; index: number; label: string };
 
-  const startScan = useCallback(async (path: number[] = [], labels: string[] = []) => {
-    setScanning(true);
-    setScanButtons(null);
+  const [sequence, setSequence] = useState<ActionStep[]>([]);
+  const [scanningAt, setScanningAt] = useState<number | null>(null);
+  const [stepButtons, setStepButtons] = useState<Record<number, Array<{ text: string; index: number }>>>({});
+
+  useEffect(() => {
+    if (ccConfig?.actionSequence) {
+      try { setSequence(JSON.parse(ccConfig.actionSequence)); } catch {}
+    }
+  }, [ccConfig]);
+
+  const addStep = useCallback((type: ActionStep["type"]) => {
+    setSequence((prev) => {
+      if (type === "send_text") return [...prev, { type: "send_text", text: "" }];
+      if (type === "send_file") return [...prev, { type: "send_file" }];
+      return [...prev, { type: "click_button", index: -1, label: "" }];
+    });
+  }, []);
+
+  const removeStep = useCallback((i: number) => {
+    setSequence((prev) => prev.filter((_, idx) => idx !== i));
+    setStepButtons((prev) => { const n = { ...prev }; delete n[i]; return n; });
+  }, []);
+
+  const updateStep = useCallback((i: number, update: Partial<ActionStep>) => {
+    setSequence((prev) => prev.map((s, idx) => idx === i ? { ...s, ...update } as ActionStep : s));
+  }, []);
+
+  const moveStep = useCallback((i: number, dir: -1 | 1) => {
+    setSequence((prev) => {
+      const next = [...prev];
+      const j = i + dir;
+      if (j < 0 || j >= next.length) return prev;
+      [next[i], next[j]] = [next[j]!, next[i]!];
+      return next;
+    });
+  }, []);
+
+  const scanAt = useCallback(async (stepIdx: number) => {
+    setScanningAt(stepIdx);
     try {
-      const data = await parseJson(fetch(apiUrl("/coupon-check/scan-menu"), {
+      const stepsToRun = sequence.slice(0, stepIdx);
+      const data = await parseJson(fetch(apiUrl("/coupon-check/scan-step"), {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path }),
+        body: JSON.stringify({ steps: stepsToRun }),
       }));
-      setScanPath(path);
-      setScanLabels(labels);
-      setScanButtons(data.buttons);
+      setStepButtons((prev) => ({ ...prev, [stepIdx]: data.buttons }));
     } catch (err: any) {
       toast({ title: "Scan failed", description: err.message, variant: "destructive" });
-      setScanButtons([]);
     } finally {
-      setScanning(false);
+      setScanningAt(null);
     }
-  }, []);
+  }, [sequence]);
 
-  const clickScanButton = useCallback((btn: { text: string; index: number }) => {
-    const newPath = [...scanPath, btn.index];
-    const newLabels = [...scanLabels, btn.text];
-    startScan(newPath, newLabels);
-  }, [scanPath, scanLabels, startScan]);
+  const saveSequence = useMutation({
+    mutationFn: () => parseJson(fetch(apiUrl("/coupon-check/config"), {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actionSequence: JSON.stringify(sequence) }),
+    })),
+    onSuccess: () => { toast({ title: "Sequence saved" }); refetchConfig(); },
+    onError: (err: Error) => toast({ title: "Save failed", description: err.message, variant: "destructive" }),
+  });
 
-  const savePath = useCallback(() => {
-    saveConfig.mutate({
-      navClickPath: JSON.stringify(scanPath),
-      navPathLabels: JSON.stringify(scanLabels),
-    });
-    setScanButtons(null);
-  }, [scanPath, scanLabels, saveConfig]);
-
-  const resetScan = useCallback(() => {
-    setScanPath([]); setScanLabels([]); setScanButtons(null);
-  }, []);
-
-  const currentNavPath: number[] = (() => {
-    try { return JSON.parse(ccConfig?.navClickPath ?? "[]"); } catch { return []; }
-  })();
-  const currentNavLabels: string[] = (() => {
-    try { return JSON.parse(ccConfig?.navPathLabels ?? "[]"); } catch { return []; }
-  })();
+  const clearSequence = useMutation({
+    mutationFn: () => parseJson(fetch(apiUrl("/coupon-check/config"), {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actionSequence: "[]" }),
+    })),
+    onSuccess: () => { toast({ title: "Sequence cleared" }); setSequence([]); setStepButtons({}); refetchConfig(); },
+    onError: (err: Error) => toast({ title: "Clear failed", description: err.message, variant: "destructive" }),
+  });
 
   // ── Queue state ─────────────────────────────────────────────────────────────
   const { data: queueStatus } = useQuery({
@@ -339,111 +365,124 @@ export default function CouponCheck() {
               </Button>
             </div>
 
-            {/* Current nav path */}
-            {currentNavPath.length > 0 && (
-              <div className="border border-border/30 bg-muted/5 p-3 space-y-1">
-                <p className="text-xs uppercase tracking-wider text-muted-foreground">Current Button Path</p>
-                <div className="flex flex-wrap gap-1 items-center mt-1">
-                  {currentNavLabels.map((label, i) => (
-                    <span key={i} className="flex items-center gap-1">
-                      <span className="text-xs bg-primary/10 text-primary border border-primary/20 px-2 py-0.5">{label}</span>
-                      {i < currentNavLabels.length - 1 && <ChevronRight className="w-3 h-3 text-muted-foreground" />}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Nav path builder */}
+            {/* ── Action Sequence Builder ── */}
             <div className="border border-border/30 bg-muted/5 p-3 space-y-3">
               <div className="flex items-center justify-between">
-                <p className="text-xs uppercase tracking-wider text-muted-foreground">Configure Button Path</p>
-                <div className="flex gap-2">
-                  {scanButtons !== null && (
-                    <Button size="sm" variant="ghost" className="h-7 text-xs gap-1" onClick={resetScan}>
-                      <X className="w-3 h-3" /> Reset
-                    </Button>
-                  )}
-                  <Button
-                    size="sm" variant="outline" className="h-7 text-xs gap-1"
-                    onClick={() => startScan([], [])}
-                    disabled={scanning || !botUsername || !authStatus?.loggedIn}
-                  >
-                    {scanning ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
-                    Send Test File
-                  </Button>
-                </div>
+                <p className="text-xs uppercase tracking-wider text-muted-foreground">Action Sequence</p>
+                <Button
+                  size="sm" variant="ghost"
+                  className="h-7 text-xs gap-1 text-destructive hover:text-destructive"
+                  onClick={() => clearSequence.mutate()}
+                  disabled={clearSequence.isPending || sequence.length === 0}
+                >
+                  <Trash2 className="w-3 h-3" /> Reset Configuration
+                </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                Sends your oldest real batch file to the bot and shows the options it returns. Click through the buttons to build your path, then save.
+                Define the exact steps the bot needs — in order. Works for any bot: add <strong>Send Text</strong> for commands like <code>/start</code>, <strong>Click Button</strong> to pick from a menu, and <strong>Send File</strong> to upload the batch.
               </p>
 
-              {/* Built path so far */}
-              {scanLabels.length > 0 && (
-                <div className="flex flex-wrap gap-1 items-center">
-                  <span className="text-xs text-muted-foreground">Path:</span>
-                  {scanLabels.map((label, i) => (
-                    <span key={i} className="flex items-center gap-1">
-                      <span className="text-xs bg-primary/10 text-primary border border-primary/20 px-2 py-0.5">{label}</span>
-                      {i < scanLabels.length - 1 && <ChevronRight className="w-3 h-3 text-muted-foreground" />}
-                    </span>
-                  ))}
+              {/* Step list */}
+              <div className="space-y-2">
+                {sequence.length === 0 && (
+                  <p className="text-xs text-muted-foreground italic">No steps yet. Add steps below to configure the bot interaction.</p>
+                )}
+                {sequence.map((step, i) => (
+                  <div key={i} className="border border-border/30 bg-background/40 p-2 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-muted-foreground font-mono w-6">#{i + 1}</span>
+                      <span className={`text-xs px-2 py-0.5 font-mono border ${
+                        step.type === "send_text" ? "bg-blue-500/10 text-blue-400 border-blue-500/20" :
+                        step.type === "send_file" ? "bg-green-500/10 text-green-400 border-green-500/20" :
+                        "bg-purple-500/10 text-purple-400 border-purple-500/20"
+                      }`}>
+                        {step.type === "send_text" ? "Send Text" : step.type === "send_file" ? "Send File" : "Click Button"}
+                      </span>
+                      <div className="flex-1" />
+                      <Button size="sm" variant="ghost" className="h-6 w-6 p-0 text-muted-foreground" onClick={() => moveStep(i, -1)} disabled={i === 0}>↑</Button>
+                      <Button size="sm" variant="ghost" className="h-6 w-6 p-0 text-muted-foreground" onClick={() => moveStep(i, 1)} disabled={i === sequence.length - 1}>↓</Button>
+                      <Button size="sm" variant="ghost" className="h-6 w-6 p-0 text-destructive hover:text-destructive" onClick={() => removeStep(i)}>
+                        <X className="w-3 h-3" />
+                      </Button>
+                    </div>
+
+                    {step.type === "send_text" && (
+                      <div className="pl-8">
+                        <Input
+                          placeholder="e.g. /start"
+                          value={step.text}
+                          onChange={(e) => updateStep(i, { type: "send_text", text: e.target.value })}
+                          className="h-7 text-xs font-mono w-48"
+                        />
+                      </div>
+                    )}
+                    {step.type === "send_file" && (
+                      <p className="pl-8 text-xs text-muted-foreground">Uploads the batch .txt file to the bot.</p>
+                    )}
+                    {step.type === "click_button" && (
+                      <div className="pl-8 space-y-1.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Button
+                            size="sm" variant="outline" className="h-7 text-xs gap-1"
+                            onClick={() => scanAt(i)}
+                            disabled={scanningAt !== null || !authStatus?.loggedIn}
+                          >
+                            {scanningAt === i ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                            {scanningAt === i ? "Scanning…" : "Scan Buttons"}
+                          </Button>
+                          {step.label ? (
+                            <span className="text-xs bg-purple-500/10 text-purple-400 border border-purple-500/20 px-2 py-0.5 font-mono">
+                              [{step.index}] {step.label}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground italic">No button selected — click Scan to discover options</span>
+                          )}
+                        </div>
+                        {stepButtons[i] && stepButtons[i]!.length > 0 && (
+                          <div className="flex flex-wrap gap-1 items-center">
+                            <span className="text-xs text-muted-foreground">Select:</span>
+                            {stepButtons[i]!.map((btn) => (
+                              <Button
+                                key={btn.index} size="sm"
+                                variant={step.index === btn.index ? "default" : "outline"}
+                                className="h-6 text-xs font-mono"
+                                onClick={() => {
+                                  updateStep(i, { type: "click_button", index: btn.index, label: btn.text });
+                                  setStepButtons((prev) => { const n = { ...prev }; delete n[i]; return n; });
+                                }}
+                              >
+                                {btn.text}
+                              </Button>
+                            ))}
+                          </div>
+                        )}
+                        {stepButtons[i] && stepButtons[i]!.length === 0 && (
+                          <p className="text-xs text-muted-foreground">No buttons detected — check that preceding steps produce a menu.</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Add step */}
+              <div className="flex flex-wrap gap-2 items-center">
+                <span className="text-xs text-muted-foreground">Add step:</span>
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => addStep("send_text")}>+ Send Text</Button>
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => addStep("click_button")}>+ Click Button</Button>
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => addStep("send_file")}>+ Send File</Button>
+              </div>
+
+              {/* Save */}
+              {sequence.length > 0 && (
+                <div className="pt-1 border-t border-border/20">
+                  <Button size="sm" className="h-7 text-xs gap-1" onClick={() => saveSequence.mutate()} disabled={saveSequence.isPending}>
+                    {saveSequence.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
+                    Save Sequence ({sequence.length} step{sequence.length !== 1 ? "s" : ""})
+                  </Button>
                 </div>
               )}
 
-              {/* Buttons from scan */}
-              {scanning && (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                  Sending batch file and waiting for bot response…
-                </div>
-              )}
-              {scanButtons !== null && !scanning && (
-                <div className="space-y-2">
-                  {scanButtons.length === 0 ? (
-                    <div className="space-y-2">
-                      <p className="text-xs text-muted-foreground">
-                        {scanLabels.length > 0
-                          ? "No further buttons — the bot accepted your selection. Save this path or reset to start over."
-                          : "No buttons detected in bot response."}
-                      </p>
-                      {scanLabels.length > 0 && (
-                        <div className="flex gap-2">
-                          <Button size="sm" className="h-7 text-xs gap-1" onClick={savePath}>
-                            <CheckCircle2 className="w-3 h-3" /> Save Path ({scanLabels.length} step{scanLabels.length !== 1 ? "s" : ""})
-                          </Button>
-                          <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={resetScan}>
-                            <X className="w-3 h-3" /> Reset
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <>
-                      <p className="text-xs text-muted-foreground">Click a button to add it to the path:</p>
-                      <div className="flex flex-wrap gap-2">
-                        {scanButtons.map((btn) => (
-                          <Button
-                            key={btn.index} size="sm" variant="outline"
-                            className="h-7 text-xs font-mono"
-                            onClick={() => clickScanButton(btn)}
-                          >
-                            {btn.text}
-                          </Button>
-                        ))}
-                      </div>
-                      <div className="flex gap-2 pt-1">
-                        <Button size="sm" className="h-7 text-xs gap-1" onClick={savePath} disabled={scanLabels.length === 0}>
-                          Save Path ({scanLabels.length} step{scanLabels.length !== 1 ? "s" : ""})
-                        </Button>
-                        <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => startScan(scanPath, scanLabels)}>
-                          <RefreshCw className="w-3 h-3" /> Stop here
-                        </Button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
             </div>
           </div>
         </section>
